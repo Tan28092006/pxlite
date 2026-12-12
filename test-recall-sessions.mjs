@@ -93,11 +93,13 @@ test('messages mount keeps the command last and a marker prevents a second copy'
   assert.equal(await r.apply(out, new Headers()), null);
 });
 
-test('chat mount injects image_url parts, keeps the command last and drops tools', async () => {
+test('chat mount injects image_url parts, keeps the command last and preserves tools and tool_choice', async () => {
   const { r } = harness();
   const body = {
     model: 'deepseek-v4.1-flash-free',
     tools: [{ type: 'function', function: { name: 'read', parameters: {} } }],
+    tool_choice: 'auto',
+    parallel_tool_calls: true,
     messages: [
       { role: 'system', content: 'sys' },
       { role: 'user', content: [{ type: 'text', text: 'recall vault' }] },
@@ -110,12 +112,13 @@ test('chat mount injects image_url parts, keeps the command last and drops tools
   assert.equal(content[1].type, 'image_url');
   assert.match(content[1].image_url.url, /^data:image\/png;base64,/);
   assert.equal(content.at(-1).text, 'recall vault');
-  assert.ok(out.tools?.length, 'tools stay so tool references in history resolve');
-  assert.equal(out.tool_choice, 'none');
+  assert.deepEqual(out.tools, body.tools);
+  assert.equal(out.tool_choice, 'auto');
+  assert.equal(out.parallel_tool_calls, true);
   assert.equal(await r.apply(out, new Headers(), 'chat'), null);
 });
 
-test('messages mount also blocks tool calls for the recall turn only', async () => {
+test('messages mount preserves tools and tool_choice on the recall turn', async () => {
   const { r } = harness();
   const body = {
     model: 'claude-sonnet-5-5',
@@ -124,8 +127,8 @@ test('messages mount also blocks tool calls for the recall turn only', async () 
     messages: [{ role: 'user', content: [{ type: 'text', text: 'recall vault' }] }],
   };
   const out = await r.apply(body, new Headers());
-  assert.deepEqual(out.tool_choice, { type: 'none' });
-  assert.deepEqual(out.tools, body.tools, 'tools stay so tool references in history resolve');
+  assert.deepEqual(out.tool_choice, { type: 'auto' });
+  assert.deepEqual(out.tools, body.tools);
   assert.equal(await r.apply({ ...body, messages: [{ role: 'user', content: [{ type: 'text', text: 'hello' }] }] }, new Headers()), null);
 });
 
@@ -136,7 +139,8 @@ test('responses mount rejects non-commands and reports a miss with recent sessio
   const miss = await r.apply({ ...body, input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'recall nothing' }] }] }, new Headers());
   assert.match(miss.input[0].content[0].text, /no matching earlier session/);
   assert.match(miss.input[0].content[0].text, /Recent sessions/);
-  assert.equal(miss.input[0].content.length, 1);
+  assert.equal(miss.input[0].content.at(-1).text, 'recall nothing');
+  assert.equal(miss.input[0].content.length, 2);
   assert.equal(r.stats.opencode.noMatch, 1);
 });
 
@@ -181,8 +185,10 @@ test('responses: a command part next to a synthetic part still triggers', async 
   };
   const out = await r.apply(body, new Headers());
   assert.ok(out, 'recall must trigger');
-  assert.match(out.input[0].content[0].text, /"Vault note"/);
-  assert.equal(out.input[0].content[1].type, 'input_image');
+  assert.equal(out.input[0].content[0].text, 'Called the Read tool with the following input: {"filePath":"a.md"}');
+  assert.match(out.input[0].content[1].text, /"Vault note"/);
+  assert.equal(out.input[0].content[2].type, 'input_image');
+  assert.equal(out.input[0].content.at(-1).text, 'recall vault');
 });
 
 test('chat: a command part next to another text part still triggers', async () => {
@@ -217,24 +223,25 @@ const midway = (extraTurns = []) => [
   ...extraTurns,
 ];
 
-test('messages: recall partway through attaches to the first message and drops tools for that turn only', async () => {
+test('messages: recall partway through attaches at the command turn, preserving prefix and tools', async () => {
   const { r } = harness();
-  const out = await r.apply({ model: 'claude-opus-5-5', tools, messages: midway() }, new Headers());
+  const out = await r.apply({ model: 'claude-opus-5-5', tools, tool_choice: { type: 'auto' }, messages: midway() }, new Headers());
   assert.ok(out, 'recall must trigger');
-  const first = out.messages[0].content;
-  assert.equal(first[1].text, 'first task');
-  assert.match(first[2].text, /"Vault note"/);
-  assert.match(first[2].text, /partway through/);
-  assert.equal(first[3].type, 'image');
-  assert.deepEqual(out.messages.slice(1), midway().slice(1));
-  assert.deepEqual(out.tool_choice, { type: 'none' });
+  assert.deepEqual(out.messages.slice(0, 2), midway().slice(0, 2), 'earlier prefix must stay untouched');
+  const cmdContent = out.messages[2].content;
+  assert.equal(cmdContent[0].text, extra);
+  assert.match(cmdContent[1].text, /"Vault note"/);
+  assert.match(cmdContent[1].text, /partway through/);
+  assert.equal(cmdContent[2].type, 'image');
+  assert.equal(cmdContent.at(-1).text, 'recall vault');
+  assert.deepEqual(out.tool_choice, { type: 'auto' });
   assert.deepEqual(out.tools, tools);
 
   const later = midway([{ role: 'assistant', content: [{ type: 'text', text: 'Loaded Vault note.' }] }, { role: 'user', content: [{ type: 'text', text: 'now read a.md' }] }]);
-  const next = await r.apply({ model: 'claude-opus-5-5', tools, messages: later }, new Headers());
+  const next = await r.apply({ model: 'claude-opus-5-5', tools, tool_choice: { type: 'auto' }, messages: later }, new Headers());
   assert.deepEqual(next.tools, tools, 'later turns keep their tools');
-  assert.equal(next.tool_choice, undefined, 'later turns may call tools again');
-  assert.deepEqual(next.messages[0], out.messages[0], 'the first message stays byte-identical, so the cache prefix holds');
+  assert.deepEqual(next.tool_choice, { type: 'auto' }, 'later turns preserve tool_choice');
+  assert.deepEqual(next.messages.slice(0, 3), out.messages.slice(0, 3), 'prefix through command turn stays byte-identical');
 });
 
 test('messages: a recall in the first message keeps tools on every later turn', async () => {
@@ -250,34 +257,34 @@ test('messages: a recall in the first message keeps tools on every later turn', 
   assert.deepEqual(out.tools, tools);
 });
 
-test('chat: recall partway through attaches to the first user message', async () => {
+test('chat: recall partway through attaches at the command turn and preserves tools', async () => {
   const { r } = harness();
-  const body = { model: 'deepseek-v4.1-flash-free', tools: [{ type: 'function', function: { name: 'read' } }], messages: [{ role: 'system', content: 'sys' }, ...midway()] };
+  const body = { model: 'deepseek-v4.1-flash-free', tools: [{ type: 'function', function: { name: 'read' } }], tool_choice: 'auto', messages: [{ role: 'system', content: 'sys' }, ...midway()] };
   const out = await r.apply(body, new Headers(), 'chat');
-  const first = out.messages[1].content;
-  assert.match(first[2].text, /partway through/);
-  assert.equal(first[3].type, 'image_url');
-  assert.equal(out.tool_choice, 'none');
+  assert.deepEqual(out.messages.slice(0, 3), body.messages.slice(0, 3));
+  const cmdContent = out.messages[3].content;
+  assert.match(cmdContent[1].text, /partway through/);
+  assert.equal(cmdContent[2].type, 'image_url');
+  assert.equal(out.tool_choice, 'auto');
   const later = { ...body, messages: [...body.messages, { role: 'assistant', content: 'ok' }, { role: 'user', content: 'next' }] };
   assert.deepEqual((await r.apply(later, new Headers(), 'chat')).tools, body.tools);
 });
 
-test('responses: recall partway through inserts before the first user item and keeps tools after it', async () => {
+test('responses: recall partway through attaches at the command turn and keeps tools', async () => {
   const { r } = harness();
   const toInput = (msgs) => msgs.map((m) => ({ type: 'message', role: m.role, content: m.content.map((b) => ({ type: m.role === 'user' ? 'input_text' : 'output_text', text: b.text })) }));
-  const body = { model: 'gpt-6.1-terra', prompt_cache_key: 'ses_current', tools: [{ type: 'function', name: 'read' }], input: toInput(midway()) };
+  const body = { model: 'gpt-6.1-terra', prompt_cache_key: 'ses_current', tools: [{ type: 'function', name: 'read' }], tool_choice: 'auto', parallel_tool_calls: true, input: toInput(midway()) };
   const out = await r.apply(body, new Headers());
-  assert.match(out.input[0].content[0].text, /partway through/);
-  assert.equal(out.input[0].content[1].type, 'input_image');
-  assert.equal(out.tool_choice, 'none');
+  assert.deepEqual(out.input.slice(0, 2), body.input.slice(0, 2));
+  assert.match(out.input[2].content[1].text, /partway through/);
+  assert.equal(out.input[2].content[2].type, 'input_image');
+  assert.equal(out.tool_choice, 'auto');
+  assert.equal(out.parallel_tool_calls, true);
   const later = { ...body, input: [...body.input, { type: 'function_call', call_id: 'c1', name: 'read', arguments: '{}' }, { type: 'function_call_output', call_id: 'c1', output: 'x' }] };
   assert.deepEqual((await r.apply(later, new Headers())).tools, body.tools);
 });
 
-// Regression: Claude Code's ToolSearch leaves tool_reference blocks in history; the API
-// rejects the request when `tools` no longer lists them ("Tool reference 'SendMessage' not
-// found in available tools"), so the recall turn must keep every tool definition.
-test('messages: history with tool_reference blocks keeps its tools on the recall turn', async () => {
+test('messages: history with tool_reference blocks keeps its tools and attaches at command turn', async () => {
   const { r } = harness();
   const tools = [{ name: 'ToolSearch', input_schema: {} }, { name: 'SendMessage', input_schema: {}, defer_loading: true }];
   const messages = [
@@ -287,10 +294,11 @@ test('messages: history with tool_reference blocks keeps its tools on the recall
     { role: 'assistant', content: [{ type: 'text', text: 'loaded' }] },
     { role: 'user', content: [{ type: 'text', text: 'recall vault' }] },
   ];
-  const out = await r.apply({ model: 'claude-opus-5-5', tools, messages }, new Headers());
-  assert.ok(out.messages[0].content.some((b) => b.type === 'image'));
+  const out = await r.apply({ model: 'claude-opus-5-5', tools, tool_choice: { type: 'auto' }, messages }, new Headers());
+  assert.deepEqual(out.messages.slice(0, 4), messages.slice(0, 4));
+  assert.ok(out.messages[4].content.some((b) => b.type === 'image'));
   assert.deepEqual(out.tools, tools);
-  assert.deepEqual(out.tool_choice, { type: 'none' });
+  assert.deepEqual(out.tool_choice, { type: 'auto' });
 });
 
 // Regression: Claude Code in VS Code reports cwd "d:\\THG" while OpenCode stores "D:\\THG", and

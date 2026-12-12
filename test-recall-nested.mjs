@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { RECALL_INFO, createRecallSessions } from './recall-sessions.mjs';
+import { RECALL_INFO, createRecallSessions, pinKeyOf } from './recall-sessions.mjs';
 
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const turn = (id, n, extra = '') => `<user t="${n}">${id} fact-${n} ${extra}</user>`;
@@ -54,7 +54,8 @@ function world(sessions, o = {}) {
   return { pinDir, loaded, say };
 }
 
-const pinOf = (pinDir, sid, query) => JSON.parse(fs.readFileSync(path.join(pinDir, `${sha(`${sid}\0${query}`)}.json`), 'utf8'));
+const pinOf = (pinDir, sid, query, turnId = 'turn:0') =>
+  JSON.parse(fs.readFileSync(path.join(pinDir, `${pinKeyOf({ client: 'opencode', dir: 'D:\\X', sid, turnId, query })}.json`), 'utf8'));
 
 test('three recalls in a row: D gets C, and through it B and A, oldest first', async () => {
   const sessions = {
@@ -125,7 +126,7 @@ test('the index still works after the pin itself was pruned', async () => {
   };
   const w = world(sessions);
   await w.say('ses_b', 'recall'); // bare: nothing in the transcript names A
-  fs.unlinkSync(path.join(w.pinDir, `${sha('ses_b\0')}.json`));
+  fs.unlinkSync(path.join(w.pinDir, `${pinKeyOf({ client: 'opencode', dir: 'D:\\X', sid: 'ses_b', turnId: 'turn:0', query: '' })}.json`));
   const d = await w.say('ses_d', 'recall beta');
   assert.ok(d.text.includes('a=1'));
   assert.deepEqual(d.info.nested.map((n) => n.id), ['ses_a']);

@@ -238,7 +238,12 @@ async function opencode(env, flags) {
   if (!(await confirm(`Create the desktop shortcut ${lnk}? It starts pxlite, then OpenCode with the proxy variables set for that app only.`, flags))) return;
   writeStartVbs(env);
   const launcher = path.join(env.stateDir, 'opencode-pxlite.vbs');
-  writeVbs(launcher, template('opencode-pxlite.vbs', { START_VBS: startVbsPath(env), PROXY_URL: env.proxyUrl, CA_BUNDLE: env.caBundle }));
+  writeVbs(launcher, template('opencode-pxlite.vbs', {
+    START_VBS: startVbsPath(env),
+    PYTHON_CACHE: path.join(env.stateDir, 'python-cache'),
+    PROXY_URL: env.proxyUrl,
+    CA_BUNDLE: env.caBundle,
+  }));
   makeShortcut(lnk, 'wscript.exe', `"${launcher}"`, `${exe},0`);
   console.log('opencode: created', lnk, '(quit OpenCode fully, then open this shortcut)');
   warnNoCa(env);
