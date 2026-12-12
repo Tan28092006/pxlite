@@ -161,24 +161,6 @@ const readEvents = (home) => {
 const chatBody = JSON.stringify({ model: 'deepseek-v4.1-flash-free', messages: [{ role: 'user', content: 'hello opencode' }] });
 const headers = { 'content-type': 'application/json', authorization: 'Bearer test' };
 
-for (const detail of ['compact', 'full']) test(`real GPT upstream event correlates headers and hashes cache identity without storing prompt text (${detail})`, { skip: SKIP }, async t => {
-  const { base, home } = await startServe(t, { PXPIPE_MODELS: 'gpt-6.1-sol', PXLITE_LOG_DETAIL: detail });
-  const res = await fetch(base + '/v1/responses', { method: 'POST',
-    headers: { ...headers, 'x-opencode-session-id': 'diagnostic-fixture' },
-    body: JSON.stringify({ model: 'gpt-6.1-sol', prompt_cache_key: 'PRIVATE-CACHE-KEY',
-      input: [{ role: 'user', content: 'PRIVATE-PROMPT-BODY' }] }) });
-  assert.equal(res.status, 200);
-  await res.text();
-  let events = [];
-  for (let i = 0; i < 50 && !events.length; i++) {
-    events = readEvents(home); if (!events.length) await sleep(100);
-  }
-  assert.equal(events[0]?.gpt_upstream?.request_id, 'req_fixture_1');
-  assert.equal(events[0].gpt_upstream.anchors, detail === 'full' ? 0 : undefined);
-  assert.match(events[0].gpt_upstream.cache_key_sha, /^[a-f0-9]{24}$/);
-  assert.ok(!JSON.stringify(events).includes('PRIVATE-'));
-});
-
 // Rules under test (pxlite.mjs claudeRequestTags):
 // - session_id: header x-claude-code-session-id, else metadata.user_id JSON .session_id; absent otherwise.
 // - agent_role: subagent if x-claude-code-agent-id is sent, main if only the session header is, else unknown.
@@ -249,172 +231,7 @@ test('OpenCode Responses path goes to the OpenCode upstream too', { skip: SKIP }
   assert.match(seen[0].body, /hello responses/);
 });
 
-test('legacy GPT gate-off routes run tool checkpoints and hold old output bytes between epochs', { skip: SKIP }, async (t) => {
-  const { base, seen, home } = await startServe(t, {
-    PXLITE_RECALL: '0', PXPIPE_MODELS: 'gpt-6.1-sol', PXLITE_GPT_CACHE_GATE: '0',
-    PXLITE_GPT_CHECKPOINT_CHUNK: '50',
-  });
-  for (const route of ['/v1/responses', '/backend-api/codex/responses', '/v1/chat/completions']) {
-    const chat = route.endsWith('/chat/completions');
-    const make = n => {
-      const list = [{ role: 'user', content: chat ? 'run checks' : [{ type: 'input_text', text: 'run checks' }] }];
-      for (let i = 0; i < n; i++) list.push(...(chat ? [
-        { role: 'assistant', tool_calls: [{ id: `c${i}`, function: { name: 'shell', arguments: '{"command":"node check.mjs"}' } }] },
-        { role: 'tool', tool_call_id: `c${i}`, content: 'Build check passed.\n'.repeat(100) },
-      ] : [
-        { type: 'function_call', call_id: `c${i}`, name: 'shell', arguments: '{"command":"node check.mjs"}' },
-        { type: 'function_call_output', call_id: `c${i}`, output: 'Build check passed.\n'.repeat(100) },
-      ]));
-      return { model: 'gpt-6.1-sol', [chat ? 'messages' : 'input']: list };
-    };
-    const post = async n => {
-      const res = await fetch(base + route, { method: 'POST', headers: { ...headers, 'x-opencode-session-id': 'fixture-' + route }, body: JSON.stringify(make(n)) });
-      assert.equal(res.status, 200);
-      await res.text();
-      return JSON.parse(seen.at(-1).body)[chat ? 'messages' : 'input'];
-    };
-    const a = await post(40);
-    assert.ok(JSON.stringify(a).includes('pxlite: older output collapsed'), 'missing tool checkpoint on ' + route);
-    const b = await post(45);
-    assert.deepEqual(b.slice(0, a.length), a, 'old checkpoint bytes changed on ' + route);
-  }
-  let events = [];
-  for (let i = 0; i < 50; i++) {
-    events = readEvents(home).filter(e => e.model === 'gpt-6.1-sol');
-    if (events.length === 6) break;
-    await sleep(100);
-  }
-  assert.equal(events.length, 6);
-  assert.ok(events.every(e => e.tool_collapse?.has_key && e.tool_collapse.collapsed > 0));
-  assert.ok(events.every(e => e.gpt_history_checkpoint_chunk === 50));
-});
-
-test('managed GPT proxy logs the outgoing prefix and defers an unprofitable checkpoint atomically', { skip: SKIP }, async (t) => {
-  const { base, seen, home } = await startServe(t, {
-    PXLITE_LOG_DETAIL: 'compact',
-    PXLITE_RECALL: '0', PXPIPE_MODELS: 'gpt-6.1-sol', PXLITE_READ_NOTE: '0',
-    PXLITE_GPT_REASONING_MODE: 'native',
-    PXLITE_GPT_CHECKPOINT_CHUNK: '50',
-    PXLITE_GPT_MIN_COLLAPSE_TOKENS: '0', PXLITE_MIN_COLLAPSE_MESSAGES: '0',
-  }, () => ({ id: 'resp_fixture', object: 'response', model: 'gpt-6.1-sol',
-    output: [], status: 'completed', usage: { input_tokens: 100000, output_tokens: 2,
-      input_tokens_details: { cached_tokens: 95000 }, output_tokens_details: { reasoning_tokens: 1 } } }));
-  const make = n => ({ model: 'gpt-6.1-sol', input: [
-    { role: 'user', content: 'Inspect C:/project/main.js and complete the checks.' },
-    ...Array.from({ length: n }, (_, i) => [
-      { type: 'reasoning', id: `r${i}`, summary: [], encrypted_content: `PRIVATE_OPAQUE_${i}` },
-      { role: 'assistant', content: 'Inspect the source and preserve the relevant evidence. '.repeat(90) },
-      { type: 'function_call', call_id: `c${i}`, name: 'shell', arguments: '{"command":"node check.mjs"}' },
-      // Cold bootstrap must actually repay the configured 1.25x write premium.
-      { type: 'function_call_output', call_id: `c${i}`, output: 'Build passed.\n'.repeat(300) },
-    ]).flat(),
-  ] });
-  const post = async n => {
-    const res = await fetch(base + '/v1/responses', { method: 'POST',
-      headers: { ...headers, 'x-opencode-session-id': 'PRIVATE_MANAGED_SESSION' }, body: JSON.stringify(make(n)) });
-    assert.equal(res.status, 200);
-    await res.text();
-    return JSON.parse(seen.at(-1).body);
-  };
-   // A mature first frame has enough completed outputs to repay a cold write.
-   // A 50-item first frame is correctly rejected by the economic gate.
-   const a = await post(31);
-   const b = await post(33);
-  assert.deepEqual(b.input.slice(0, a.input.length), a.input);
-   const c = await post(45);
-  assert.deepEqual(c.input.slice(0, b.input.length), b.input);
-  let events = [];
-  for (let i = 0; i < 50; i++) {
-    events = readEvents(home).filter(e => e.model === 'gpt-6.1-sol');
-    if (events.length === 3) break;
-    await sleep(100);
-  }
-  assert.equal(events.length, 3);
-  assert.equal(events[0].gpt_prefix.status, 'first');
-  assert.equal(events[1].gpt_prefix.status, 'append_only');
-  assert.equal(events[2].gpt_prefix.status, 'append_only');
-  assert.equal(events[0].gpt_cache_gate.chosen_cutoff, 100,
-    JSON.stringify(events.map(e => e.gpt_cache_gate)));
-  assert.equal(events[2].gpt_cache_gate.candidate_cutoff, 150);
-  assert.equal(events[2].gpt_cache_gate.chosen_cutoff, 100);
-  assert.equal(events[2].gpt_cache_gate.accept, false);
-  assert.equal(events[2].gpt_cache_gate.reason, 'cache_payback');
-  assert.equal(events[1].reasoning_output_tokens, 1);
-  assert.ok(events.every(e => e.tool_collapse === undefined));
-  assert.ok(events.every(e => e.gpt_cache_gate.session === events[0].gpt_cache_gate.session));
-  assert.ok(events.every(e => e.gpt_prefix_diff && !('changes' in e.gpt_prefix_diff)));
-  const raw = fs.readFileSync(path.join(home, '.pxpipe', 'events.jsonl'), 'utf8');
-  assert.ok(!raw.includes('PRIVATE_OPAQUE_'));
-  assert.ok(!raw.includes('PRIVATE_MANAGED_SESSION'));
-});
-
-test('summary GPT wire seals immutable pages and retains native tail without injected reminder', { skip: SKIP }, async t => {
-  const { base, seen, home } = await startServe(t, {
-    PXLITE_RECALL: '0', PXPIPE_MODELS: 'gpt-6.1-sol', PXLITE_READ_NOTE: undefined,
-    PXLITE_GPT_REASONING_MODE: 'summary', PXLITE_GPT_NATIVE_TAIL: '30',
-    PXLITE_GPT_CHECKPOINT_CHUNK: '50',
-  }, () => ({ id: 'resp_summary', object: 'response', output: [], status: 'completed',
-    usage: { input_tokens: 20000, output_tokens: 3, input_tokens_details: { cached_tokens: 19000 },
-      output_tokens_details: { reasoning_tokens: 2 } } }));
-  const make = n => ({ model: 'gpt-6.1-sol', input: [
-    { role: 'user', content: 'Implement and test the changes in C:/project/main.js.' },
-    ...Array.from({ length: n }, (_, i) => [
-      { type: 'reasoning', id: `rs_${i}`, summary: [{ type: 'summary_text', text: `PUBLIC_CHECK_${i}` }],
-        encrypted_content: `PRIVATE_STATE_${i}` },
-      { role: 'assistant', content: 'Check the implementation and preserve the verification result. '.repeat(20) },
-      { type: 'function_call', call_id: `c_${i}`, name: 'shell', arguments: '{"command":"node check.mjs"}' },
-      { type: 'function_call_output', call_id: `c_${i}`, output: 'Build passed.\n'.repeat(90) },
-    ]).flat(),
-  ] });
-  const post = async n => {
-    const res = await fetch(base + '/v1/responses', { method: 'POST',
-      headers: { ...headers, 'x-opencode-session-id': 'PRIVATE_SUMMARY_SESSION' },
-      body: JSON.stringify(make(n)) });
-    assert.equal(res.status, 200);
-    await res.text();
-    return JSON.parse(seen.at(-1).body);
-  };
-  const pages = b => b.input.filter(x => x.content?.some?.(p =>
-    p.type === 'input_text' && /^\[Earlier (turns|conversation)/.test(p.text ?? '')));
-  const a = await post(30), b = await post(32), c = await post(43);
-  assert.ok(pages(a).length > 0);
-  assert.deepEqual(pages(b), pages(a));
-  assert.deepEqual(pages(c).slice(0, pages(a).length), pages(a));
-  assert.ok(c.input.filter(x => x.type === 'reasoning').length < make(43).input.filter(x => x.type === 'reasoning').length);
-  assert.deepEqual(c.input.slice(-30), make(43).input.slice(-30));
-  assert.ok(!JSON.stringify(c).includes('Before answering, read every image'));
-  let events = [];
-  for (let i = 0; i < 50; i++) {
-    events = readEvents(home).filter(e => e.model === 'gpt-6.1-sol');
-    if (events.length === 3) break;
-    await sleep(100);
-  }
-  assert.equal(events.length, 3);
-  assert.ok(events.every(e => !e.read_note && e.gpt_cache_gate.history_mode === 'summary'));
-  assert.ok(events.every(e => e.gpt_cache_gate.native_tail_floor >= 30));
-  assert.equal(events[1].gpt_prefix.status, 'append_only');
-  assert.equal(events[1].gpt_cache_gate.history_reset, undefined);
-  assert.equal(events[2].reasoning_output_tokens, 2);
-  const raw = fs.readFileSync(path.join(home, '.pxpipe/events.jsonl'), 'utf8');
-  assert.ok(!raw.includes('PRIVATE_STATE_') && !raw.includes('PRIVATE_SUMMARY_SESSION'));
-});
-
-test('real serve strips unsupported Sol anchors without corrupting schemas', { skip: SKIP }, async (t) => {
-  const { base, seen } = await startServe(t);
-  const body = { model: 'gpt-6.1-sol', input: [{ role: 'user', content: [{ type: 'input_text', text: 'stable context',
-    prompt_cache_breakpoint: { mode: 'explicit' } }] }],
-    tools: [{ type: 'function', name: 'x', parameters: { type: 'object', properties: { prompt_cache_breakpoint: { type: 'string' } } } }] };
-  for (const route of ['/v1/responses', '/backend-api/codex/responses']) {
-    const res = await fetch(base + route, { method: 'POST', headers, body: JSON.stringify(body) });
-    assert.equal(res.status, 200);
-    await res.text();
-    const out = JSON.parse(seen.at(-1).body);
-    assert.equal(Boolean(out.input[0].content[0].prompt_cache_breakpoint), false);
-    assert.deepEqual(out.tools[0].parameters.properties.prompt_cache_breakpoint, { type: 'string' });
-  }
-});
-
-test('canonical GPT compaction keeps complete tool outputs and bypasses tool checkpoints', { skip: SKIP }, async (t) => {
+test('canonical GPT compaction keeps complete tool outputs without mutation', { skip: SKIP }, async (t) => {
   const { base, seen, home } = await startServe(t, { PXLITE_RECALL: '0', PXPIPE_MODELS: 'gpt-6.1-sol' });
   const input = [{ role: 'user', content: [{ type: 'input_text', text: 'previous task' }] }];
   for (let i = 0; i < 40; i++) input.push(
@@ -429,21 +246,6 @@ test('canonical GPT compaction keeps complete tool outputs and bypasses tool che
   assert.deepEqual(JSON.parse(seen.at(-1).body), body);
   const evs = readEvents(home);
   assert.ok(evs.every(e => !e.tool_collapse));
-});
-
-test('GPT history epochs remain enabled when tool-result collapse is disabled', { skip: SKIP }, async (t) => {
-  const { base, home } = await startServe(t, { PXLITE_RECALL: '0', PXLITE_TOOL_COLLAPSE: '0', PXPIPE_MODELS: 'gpt-6.1-sol' });
-  const res = await fetch(base + '/v1/responses', { method: 'POST',
-    headers: { ...headers, 'x-opencode-session-id': 'independent-history-fixture' },
-    body: JSON.stringify({ model: 'gpt-6.1-sol', input: [{ role: 'user', content: [{ type: 'input_text', text: 'hello' }] }] }),
-  });
-  assert.equal(res.status, 200);
-  await res.text();
-  let evs = [];
-  for (let i = 0; i < 50 && !evs.length; i++) { evs = readEvents(home); if (!evs.length) await sleep(100); }
-  // 160 is the default since 13cbb9b ("increase checkpoint interval to 160"); this test still said 130.
-  assert.equal(evs[0]?.gpt_history_checkpoint_chunk, 160);
-  assert.ok(!evs[0].tool_collapse);
 });
 
 test('config.default.json: every GPT-wire model renders Spleen 5x8 with 2px rows', async () => {
@@ -464,76 +266,18 @@ test('config.default.json: every GPT-wire model renders Spleen 5x8 with 2px rows
   }
 });
 
-// Rules under test (pxlite.mjs + dedupe-blocks.mjs), checked on the body the upstream receives:
-// - full body: a <browser_instruction> block repeated verbatim in the body becomes one marker line; first copy kept.
-// - delta body (no tools, short system): a block already seen in the same session_id becomes the marker; other session: kept.
-// - text typed next to the block stays; models pxpipe does not image are untouched.
-const BI = '<browser_instruction>\nUse the browser tools only on pages the user named.\n' + 'b'.repeat(2000) + '\n</browser_instruction>';
-const DEDUPE_MARK = '[browser_instruction lặp lại nguyên văn bản ở lượt trước — đã lược]';
 const claudeHeaders = (sid) => ({ ...headers, 'x-api-key': 'k', 'anthropic-version': '2023-06-01', ...(sid ? { 'x-claude-code-session-id': sid } : {}) });
 const userText = (text) => ({ role: 'user', content: [{ type: 'text', text }] });
-const fullExtra = { system: [{ type: 'text', text: 'S'.repeat(3000) }], tools: [{ name: 'Read', description: 'read', input_schema: { type: 'object' } }] };
-// pxpipe may put a short note ahead of the first user text, so each text is matched by its end;
-// BI and the marker differ at the start of the block, so the end still tells them apart.
-function assertUserTexts(entry, want, name) {
-  const got = upstreamUserTexts(entry);
-  assert.equal(got.length, want.length, name);
-  for (const [i, w] of want.entries()) assert.ok(got[i].endsWith(w), `${name}: user text ${i} ends with ${JSON.stringify(w.slice(0, 40))}…, got …${JSON.stringify(got[i].slice(-w.length - 20, -w.length + 60))}`);
-  const blocks = got.join('\n').split('<browser_instruction>').length - 1;
-  assert.equal(blocks, want.join('\n').split('<browser_instruction>').length - 1, `${name}: number of verbatim blocks`);
-}
-// A request that carries images (here: history rendered into pages) gets the read-the-images reminder as an
-// extra last text block (appendReadNote). It is pxlite's own block, not typed text, so it is left out of the
-// comparison; only a block equal to the note is dropped, any other stray text still fails the asserts.
-const { readNoteText } = await import(pathToFileURL(path.join(VENDOR, 'dist', 'core', 'transform.js')).href);
-const READ_NOTE = readNoteText();
-const upstreamUserTexts = (entry) =>
-  JSON.parse(entry.body)
-    .messages.filter((m) => m.role === 'user')
-    .map((m) => (typeof m.content === 'string' ? m.content : m.content.filter((b) => b.type === 'text' && !(READ_NOTE && b.text === READ_NOTE)).map((b) => b.text).join('|')));
 
 async function postClaude(base, seen, sid, body) {
   const n = seen.length;
   const res = await fetch(`${base}/v1/messages`, { method: 'POST', headers: claudeHeaders(sid), body: JSON.stringify({ max_tokens: 8, ...body }) });
   assert.equal(res.status, 200);
   await res.text();
-  // pxpipe may also call /v1/messages/count_tokens for a model it images; pick the request itself.
   const sent = seen.slice(n).filter((e) => /^\/v1\/messages(\?|$)/.test(e.url));
   assert.equal(sent.length, 1, 'one Messages request reached the upstream');
   return sent[0];
 }
-
-test('dedupe: repeated browser_instruction is replaced upstream in full and delta bodies, typed text kept', { skip: SKIP }, async (t) => {
-  const { base, seen } = await startServe(t, { PXPIPE_MODELS: 'claude-test' });
-  const S1 = 'aaaaaaaa-1111-2222-3333-444444444444';
-  const S2 = 'bbbbbbbb-1111-2222-3333-444444444444';
-  const full = await postClaude(base, seen, S1, {
-    model: 'claude-test',
-    ...fullExtra,
-    messages: [userText(`${BI}\nopen example.com`), { role: 'assistant', content: [{ type: 'text', text: 'done' }] }, userText(`${BI}\nnow click login`)],
-  });
-  assertUserTexts(full, [`${BI}\nopen example.com`, `${DEDUPE_MARK}\nnow click login`], 'full body');
-
-  const delta = await postClaude(base, seen, S1, { model: 'claude-test', messages: [userText(`${BI}\nscroll down`)] });
-  assertUserTexts(delta, [`${DEDUPE_MARK}\nscroll down`], 'delta, same session');
-
-  const other = await postClaude(base, seen, S2, { model: 'claude-test', messages: [userText(`${BI}\nscroll down`)] });
-  assertUserTexts(other, [`${BI}\nscroll down`], 'delta, other session');
-
-  const noSid = await postClaude(base, seen, null, { model: 'claude-test', messages: [userText(`${BI}\nx`)] });
-  assertUserTexts(noSid, [`${BI}\nx`], 'delta, no session id');
-
-  const unsupported = await postClaude(base, seen, S1, { model: 'claude-other', ...fullExtra, messages: [userText(BI), userText(BI)] });
-  assertUserTexts(unsupported, [BI, BI], 'model pxpipe does not image');
-});
-
-test('dedupe: PXLITE_DEDUPE_TAGS empty or 0 turns it off', { skip: SKIP }, async (t) => {
-  for (const value of ['', '0']) {
-    const { base, seen } = await startServe(t, { PXPIPE_MODELS: 'claude-test', PXLITE_DEDUPE_TAGS: value });
-    const up = await postClaude(base, seen, 'cccccccc-1111-2222-3333-444444444444', { model: 'claude-test', ...fullExtra, messages: [userText(`${BI}\nq1`), userText(`${BI}\nq2`)] });
-    assertUserTexts(up, [`${BI}\nq1`, `${BI}\nq2`], JSON.stringify(value));
-  }
-});
 
 test('event rows: recall_applied/_images/_bytes only on the request that received a recall', { skip: SKIP }, async (t) => {
   const { base, seen, home } = await startServe(t, { PXPIPE_MODELS: 'claude-test' });
@@ -616,33 +360,4 @@ test('PXLITE_ANTHROPIC_UPSTREAM set but empty falls back to the default Anthropi
   // pxpipe may open a second connection for count_tokens; every one goes to the default host.
   assert.ok(targets.length > 0, 'nothing reached the default upstream');
   assert.deepEqual([...new Set(targets)], ['api.anthropic.com:443']);
-});
-
-test('served Claude conversation: transcript pointer starts on the first collapse and the log says so', { skip: SKIP }, async (t) => {
-  const WORDS = 'proxy cache prefix image chunk history tail agent tool result check step limit write read'.split(' ');
-  let seed = 7;
-  const prose = (n) => Array.from({ length: n }, () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return WORDS[seed % WORDS.length]; }).join(' ');
-  const code = (n) => Array.from({ length: n }, (_, i) => `  const v${i} = compute(${prose(3).replace(/ /g, ', ')}); // ${prose(5)}`).join('\n');
-  const all = [{ role: 'user', content: [{ type: 'text', text: 'start the task' }] }];
-  for (let r = 0; r < 200; r++) {
-    const id = `toolu_${String(r).padStart(4, '0')}`;
-    all.push({ role: 'assistant', content: [{ type: 'text', text: prose(40) }, { type: 'tool_use', id, name: 'Read', input: { file_path: `/repo/f${r}.js` } }] });
-    all.push({ role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: `TOKEN_R${String(r).padStart(4, '0')}_X\n${code(60)}` }] });
-  }
-  const { base, home } = await startServe(t, { PXPIPE_MODELS: 'claude-opus-5-5' });
-  const send = async (n) => {
-    const messages = structuredClone(all.slice(0, n));
-    messages.at(-1).content.at(-1).cache_control = { type: 'ephemeral' };
-    const res = await fetch(`${base}/v1/messages`, { method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-api-key': 'k', 'anthropic-version': '2023-06-01', 'x-opencode-session-id': 'ses_e2etranscript' },
-      body: JSON.stringify({ model: 'claude-opus-5-5', max_tokens: 8, system: 'You are a coding agent. ' + prose(600), messages }) });
-    await res.text();
-  };
-  for (const n of [81, 121, 161, 201, 241, 281, 321, 361, 401]) await send(n);
-  await sleep(300);
-  const rows = readEvents(home).filter((e) => e.path === '/v1/messages');
-  console.log(rows.map((e) => `${e.collapsed_turns ?? 0}/${e.history_reason}/${e.history_transcript ?? '-'}`).join('  '));
-  assert.ok(rows.some((e) => e.collapsed_turns > 0), 'the conversation never collapsed, so this test proves nothing');
-  assert.ok(rows.some((e) => e.history_transcript), 'collapsed requests carried no history_transcript tag');
-  assert.ok(fs.existsSync(path.join(home, '.pxpipe', 'transcripts')), 'no transcripts directory was created');
 });

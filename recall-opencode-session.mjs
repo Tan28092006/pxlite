@@ -13,12 +13,29 @@ const hash = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const MARK = '[OpenCode session recall:';
 const norm = (s) => String(s ?? '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
 
-/** Read through the user's configured OpenCode service, never by opening its DB. */
+export const OPENCODE_TRUNCATED = Symbol.for('pxlite.opencode.truncated');
+
+function cliEnvWithoutProxy() {
+  const env = { ...process.env };
+  for (const k of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy']) delete env[k];
+  return env;
+}
+
+/** Read through the user's configured OpenCode service, never by opening its DB.
+ *  Strips proxy variables so localhost CLI calls never loop back through pxlite. */
 export async function openCodeApi(route) {
   const cli = process.env.PXLITE_OPENCODE_CLI || (process.platform === 'win32'
     ? path.join(process.env.LOCALAPPDATA ?? '', 'Programs', 'ai.opencode.desktop', 'resources', 'opencode-cli.exe')
     : 'opencode');
-  const { stdout } = await exec(cli, ['api', 'get', route], { timeout: 15000, maxBuffer: 32 * 1024 * 1024, windowsHide: true });
+  const isNodeScript = /\.(?:m?js|cjs)$/i.test(cli);
+  const cmd = isNodeScript ? process.execPath : cli;
+  const args = isNodeScript ? [cli, 'api', 'get', route] : ['api', 'get', route];
+  const { stdout } = await exec(cmd, args, {
+    timeout: 15000,
+    maxBuffer: 32 * 1024 * 1024,
+    windowsHide: true,
+    env: cliEnvWithoutProxy(),
+  });
   return JSON.parse(stdout);
 }
 
@@ -33,6 +50,7 @@ export async function listOpenCodeSessions(directory) {
 export async function openCodeMessages(id) {
   let cursor;
   const all = [];
+  let truncated = false;
   for (let page = 0; page < 3; page++) {
     const params = new URLSearchParams({ limit: '200' });
     if (cursor) params.set('cursor', cursor);
@@ -42,8 +60,11 @@ export async function openCodeMessages(id) {
     all.push(...result.data);
     cursor = result.cursor?.next;
     if (!cursor || !result.data.length) break;
+    if (page === 2 && cursor) truncated = true;
   }
-  return all.reverse();
+  const ordered = all.reverse();
+  if (truncated) Object.defineProperty(ordered, OPENCODE_TRUNCATED, { value: true, enumerable: false });
+  return ordered;
 }
 
 export function selectOpenCodeSession(sessions, sid, query) {

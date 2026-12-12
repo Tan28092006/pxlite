@@ -2,18 +2,26 @@
 // that compress request bodies pxpipe needs to read.
 import zlib from 'node:zlib';
 
+export const DEFAULT_DECODE_MAX_BYTES = 64 * 1024 * 1024;
+
 const DECODERS = {
-  zstd: (b) => zlib.zstdDecompressSync(b),
-  gzip: (b) => zlib.gunzipSync(b),
-  br: (b) => zlib.brotliDecompressSync(b),
-  deflate: (b) => zlib.inflateSync(b),
+  zstd: (b, max) => zlib.zstdDecompressSync(b, { maxOutputLength: max }),
+  gzip: (b, max) => zlib.gunzipSync(b, { maxOutputLength: max }),
+  br: (b, max) => zlib.brotliDecompressSync(b, { maxOutputLength: max }),
+  deflate: (b, max) => zlib.inflateSync(b, { maxOutputLength: max }),
 };
 
-/** Decode a request body sent with one Content-Encoding pxpipe cannot read.
- *  Returns the plain bytes, or null when the encoding is absent or unknown. */
-export function decodeRequestBody(encoding, bytes) {
+/** Decode a request body sent with one Content-Encoding for read-only inspection.
+ *  Enforces maxBytes output limit. Returns plain bytes, or null when encoding is
+ *  absent, unknown, malformed, or exceeds maxBytes. */
+export function decodeRequestBody(encoding, bytes, { maxBytes = DEFAULT_DECODE_MAX_BYTES } = {}) {
   const decode = DECODERS[(encoding ?? '').trim().toLowerCase()];
-  return decode ? decode(bytes) : null;
+  if (!decode) return null;
+  try {
+    return decode(bytes, maxBytes);
+  } catch {
+    return null;
+  }
 }
 
 // Claude Code's /compact (and auto-compact) request ends with a user message that
