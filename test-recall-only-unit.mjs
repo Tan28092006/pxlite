@@ -199,6 +199,51 @@ test('T3b: two identical commands, parallel sessions, project isolation, ambigui
     console.warn = warn;
   }
 
+  // 8. Post-compaction identical command at same ordinal gets a new pin (prefix anchor changed)
+  sourceAllowed = true;
+  failRender = false;
+  const preCompact = {
+    model: 'gpt-6.3-astra',
+    input: [
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'opening task A' }] },
+      { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ack' }] },
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'recall notes' }] },
+    ],
+  };
+  const postCompact = {
+    model: 'gpt-6.3-astra',
+    input: [
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Compacted summary of earlier era' }] },
+      { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ack' }] },
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'recall notes' }] },
+    ],
+  };
+  const rEra = makeFor({ client: 'opencode', sid: 'ses_ERA', dir: 'C:\\work\\app', projectId: 'p1' }, [{ source: 'opencode', id: 'ses_src1', title: 'notes', when: 10 }]);
+  const beforeLoads = loads.length;
+  assert.ok(await rEra.apply(preCompact, new Headers(), 'responses'));
+  version = 99;
+  assert.ok(await rEra.apply(postCompact, new Headers(), 'responses'));
+  assert.equal(loads.length - beforeLoads, 2, 'post-compaction recall at same user ordinal must not collide with pre-compaction pin');
+
+  // 9. Text-mode truncation cuts cleanly on whole turn boundaries while preserving <earlier-summary>
+  const rTxt = createRecallSessions({
+    pinDir,
+    maxTextChars: 160,
+    formatFor: () => 'text',
+    context: async () => ({ client: 'opencode', sid: 'ses_TXT', dir: 'C:\\work\\app', projectId: 'p1' }),
+    list: async () => [{ source: 'opencode', id: 'ses_big', title: 'big', when: 10 }],
+    turns: async () => [
+      '<earlier-summary>GOAL=KEEP</earlier-summary>',
+      '<user t="0">OLD_TURN_SHOULD_DROP ' + 'x'.repeat(90) + '</user>',
+      '<assistant t="1">RECENT_TURN_KEPT</assistant>',
+    ],
+  });
+  const txtOut = await rTxt.apply({ model: 'deepseek', input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'recall big' }] }] }, new Headers(), 'responses');
+  const attached = txtOut.input[0].content[1].text;
+  assert.match(attached, /<earlier-summary>GOAL=KEEP<\/earlier-summary>/);
+  assert.match(attached, /<assistant t="1">RECENT_TURN_KEPT<\/assistant>/);
+  assert.doesNotMatch(attached, /OLD_TURN_SHOULD_DROP/);
+
   fs.rmSync(pinDir, { recursive: true, force: true });
 });
 

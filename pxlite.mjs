@@ -18,7 +18,7 @@ import { RotatingLog } from './rotlog.mjs';
 import { classifyCompaction, decodeRequestBody } from './compat.mjs';
 import { listSessions, sessionInfo } from './recall-session.mjs';
 import { listOpenCodeSessions } from './recall-opencode-session.mjs';
-import { RECALL_INFO, createRecallSessions } from './recall-sessions.mjs';
+import { RECALL_INFO, claudeProjectDir, createRecallSessions } from './recall-sessions.mjs';
 
 const TESTED_PXPIPE = '0.16.0';
 const HOME = os.homedir();
@@ -31,7 +31,6 @@ const PKG = process.env.PXLITE_PKG ?? path.join(path.dirname(fileURLToPath(impor
 const VERBOSE = /^(1|true|yes|on)$/i.test(process.env.PXLITE_VERBOSE ?? '');
 
 const requestCtx = new AsyncLocalStorage();
-let sessionRecall = null;
 
 /** Matches vendor/pxpipe-proxy/dist/core/proxy.js bypass header truthiness. */
 export function isTruthyBypass(val) {
@@ -153,7 +152,7 @@ async function sessionsCmd(args) {
     ? fs.existsSync(projects)
       ? fs.readdirSync(projects).map((n) => path.join(projects, n))
       : []
-    : [path.join(projects, process.cwd().replace(/[^A-Za-z0-9]/g, '-'))];
+    : [claudeProjectDir(process.cwd())];
   const rows = dirs.flatMap((d) =>
     listSessions(d)
       .filter((s) => s.size >= 6000)
@@ -330,7 +329,7 @@ async function readBoundedOrStream(req, limit = MAX_INSPECT_BYTES) {
  *   - Keeps original raw bytes and original Content-Encoding whenever no recall attaches.
  *   - Always sets `x-pxpipe-bypass: 1` at the single exit boundary before createProxy.
  */
-async function toWebRequest(req, route, { disabled }) {
+async function toWebRequest(req, route, { disabled, sessionRecall }) {
   const headers = new Headers();
   for (const [k, v] of Object.entries(req.headers)) {
     if (v == null) continue;
@@ -475,9 +474,9 @@ async function serve() {
     requests: 0,
     compressed: 0,
     rejectedRoutes: 0,
-    imageBytes: 0,
   };
 
+  let sessionRecall = null;
   if (!disabled && !recallDisabled) {
     // Lazy-load the PNG renderer only when a vision-proven recall actually needs PNG output.
     let renderFnPromise = null;
@@ -505,10 +504,6 @@ async function serve() {
     transform: recallOnlyTransformGuard,
     onRequest: (e) => {
       stats.requests += 1;
-      if (e.info?.compressed) {
-        stats.compressed += 1;
-        stats.imageBytes += e.info.imageBytes ?? 0;
-      }
       try {
         const row = { ...toTrackEvent(e), ...requestCtx.getStore()?.tags };
         log.write(slimEvent(row));
@@ -601,7 +596,7 @@ async function serve() {
           res.setHeader('content-type', 'application/json');
           return void res.end(JSON.stringify({ error: 'pxlite: route not allowed' }));
         }
-        const webReq = await toWebRequest(req, route, { disabled });
+        const webReq = await toWebRequest(req, route, { disabled, sessionRecall });
         const compact = Boolean(webReq.pxliteCompact);
         if (compact) stats.compactText = (stats.compactText ?? 0) + 1;
         else if (webReq.pxliteCompactWhere) {

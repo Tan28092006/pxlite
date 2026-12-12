@@ -235,7 +235,37 @@ export function driveSpellings(dir) {
 
 const isOpenCodeIdQuery = (q) => q.startsWith('ses_');
 const isClaudeIdQuery = (q) => /^[0-9a-f-]{6,}$/.test(q);
-const isIdQuery = (q) => isOpenCodeIdQuery(q) || isClaudeIdQuery(q);
+
+function classifyIdQuery(candidates, source, q) {
+  const exact = candidates.filter((c) => c.source === source && c.id.toLowerCase() === q);
+  if (exact.length === 1) return { status: 'ok', matches: exact };
+  const hits = candidates.filter((c) => c.source === source && c.id.toLowerCase().startsWith(q));
+  if (hits.length === 1) return { status: 'ok', matches: hits };
+  if (hits.length > 1) return { status: 'ambiguous', matches: hits };
+  return { status: 'no_match', matches: [], exactIdMiss: true };
+}
+
+/** Distinguish unique match, ambiguous ID prefix / tied keyword matches, and no match. */
+function classifyMatches(candidates, query) {
+  const q = normalizeQuery(query);
+  if (!q) return { status: candidates.length ? 'ok' : 'no_match', matches: candidates };
+  if (isOpenCodeIdQuery(q)) return classifyIdQuery(candidates, 'opencode', q);
+  if (isClaudeIdQuery(q)) return classifyIdQuery(candidates, 'claude', q);
+
+  const words = q.split(/\s+/).filter(Boolean);
+  const hits = candidates.filter((c) => words.every((w) => `${c.title}\n${c.first}`.toLowerCase().includes(w)));
+  if (!hits.length) return { status: 'no_match', matches: [] };
+
+  const exactTitle = hits.filter((c) => String(c.title ?? '').trim().toLowerCase() === q);
+  if (exactTitle.length === 1) return { status: 'ok', matches: [exactTitle[0], ...hits.filter((c) => c !== exactTitle[0])] };
+  if (exactTitle.length > 1 && exactTitle[0].when === exactTitle[1].when) {
+    return { status: 'ambiguous', matches: exactTitle };
+  }
+  if (hits.length > 1 && hits[0].when === hits[1].when) {
+    return { status: 'ambiguous', matches: hits.filter((c) => c.when === hits[0].when) };
+  }
+  return { status: 'ok', matches: hits };
+}
 
 /**
  * Candidates matching a query, in preference order ([] when nothing matches or an ID prefix is ambiguous).
@@ -244,54 +274,12 @@ const isIdQuery = (q) => isOpenCodeIdQuery(q) || isClaudeIdQuery(q);
 export function matchCandidates(candidates, query) {
   const q = normalizeQuery(query);
   if (!q) return candidates;
-  if (isOpenCodeIdQuery(q)) {
-    const exact = candidates.filter((c) => c.source === 'opencode' && c.id.toLowerCase() === q);
-    if (exact.length === 1) return exact;
-    const hits = candidates.filter((c) => c.source === 'opencode' && c.id.toLowerCase().startsWith(q));
-    return hits.length === 1 ? hits : [];
-  }
-  if (isClaudeIdQuery(q)) {
-    const exact = candidates.filter((c) => c.source === 'claude' && c.id.toLowerCase() === q);
-    if (exact.length === 1) return exact;
-    const hits = candidates.filter((c) => c.source === 'claude' && c.id.toLowerCase().startsWith(q));
-    return hits.length === 1 ? hits : [];
+  if (isOpenCodeIdQuery(q) || isClaudeIdQuery(q)) {
+    const res = classifyMatches(candidates, q);
+    return res.status === 'ok' ? res.matches : [];
   }
   const words = q.split(/\s+/).filter(Boolean);
   return candidates.filter((c) => words.every((w) => `${c.title}\n${c.first}`.toLowerCase().includes(w)));
-}
-
-/** Distinguish unique match, ambiguous ID prefix / tied keyword matches, and no match. */
-function classifyMatches(candidates, query) {
-  const q = normalizeQuery(query);
-  if (!q) return { status: candidates.length ? 'ok' : 'no_match', matches: candidates };
-  if (isOpenCodeIdQuery(q)) {
-    const exact = candidates.filter((c) => c.source === 'opencode' && c.id.toLowerCase() === q);
-    if (exact.length === 1) return { status: 'ok', matches: exact };
-    const hits = candidates.filter((c) => c.source === 'opencode' && c.id.toLowerCase().startsWith(q));
-    if (hits.length === 1) return { status: 'ok', matches: hits };
-    if (hits.length > 1) return { status: 'ambiguous', matches: hits };
-    return { status: 'no_match', matches: [], exactIdMiss: true };
-  }
-  if (isClaudeIdQuery(q)) {
-    const exact = candidates.filter((c) => c.source === 'claude' && c.id.toLowerCase() === q);
-    if (exact.length === 1) return { status: 'ok', matches: exact };
-    const hits = candidates.filter((c) => c.source === 'claude' && c.id.toLowerCase().startsWith(q));
-    if (hits.length === 1) return { status: 'ok', matches: hits };
-    if (hits.length > 1) return { status: 'ambiguous', matches: hits };
-    return { status: 'no_match', matches: [], exactIdMiss: true };
-  }
-  const hits = matchCandidates(candidates, q);
-  if (!hits.length) return { status: 'no_match', matches: [] };
-  const exactTitle = hits.filter((c) => String(c.title ?? '').trim().toLowerCase() === q);
-  if (exactTitle.length === 1) return { status: 'ok', matches: [exactTitle[0], ...hits.filter((c) => c !== exactTitle[0])] };
-  if (exactTitle.length > 1 && exactTitle[0].when === exactTitle[1].when) {
-    return { status: 'ambiguous', matches: exactTitle };
-  }
-  if (hits.length > 1 && hits[0].when === hits[1].when) {
-    const tied = hits.filter((c) => c.when === hits[0].when);
-    return { status: 'ambiguous', matches: tied };
-  }
-  return { status: 'ok', matches: hits };
 }
 
 /** A source's turns, queries it recalled, and whether source reading hit a pagination/byte cap. */
@@ -329,15 +317,16 @@ const isUserTurnItem = (item, kind) => {
   return true;
 };
 
-/** Cap verbatim text recall cleanly while preserving any leading <earlier-summary>. */
+/** Cap verbatim text recall on whole-turn boundaries via canonical fitRecent (preserves <earlier-summary>). */
 function capTextRecall(text, maxTextChars) {
   if (text.length <= maxTextChars) return { text, textCut: false };
-  const summaryMatch = /^<earlier-summary>[\s\S]*?<\/earlier-summary>/.exec(text);
-  const summary = summaryMatch ? summaryMatch[0] : '';
-  const tailBudget = Math.max(500, maxTextChars - (summary ? summary.length + 64 : 64));
-  const tail = text.slice(-tailBudget);
-  const body = `[… earlier recalled text truncated to ${maxTextChars} chars …]\n${tail}`;
-  return { text: summary ? `${summary}\n\n${body}` : body, textCut: true };
+  const blocks = text.split('\n\n').filter(Boolean);
+  const fitted = fitRecent(blocks, maxTextChars);
+  if (fitted.length <= maxTextChars + 128) return { text: fitted, textCut: true };
+  // Single oversized turn fallback: slice cleanly on codepoint boundary via Array.from
+  const cps = Array.from(fitted);
+  const tail = cps.slice(-Math.max(200, maxTextChars - 64)).join('');
+  return { text: `[… truncated to ${maxTextChars} chars …]\n${tail}`, textCut: true };
 }
 
 export function createRecallSessions(o = {}) {
@@ -553,7 +542,18 @@ export function createRecallSessions(o = {}) {
     return true;
   }
 
-  async function resolveTurnId(body, items, matchAt, ctx, query, kind) {
+  function itemAnchor(it) {
+    if (!it || typeof it !== 'object') return '';
+    const sample =
+      typeof it.content === 'string'
+        ? it.content.slice(0, 256)
+        : Array.isArray(it.content)
+          ? it.content.map((p) => p?.text ?? p?.tool_use_id ?? p?.type ?? '').join('|').slice(0, 256)
+          : '';
+    return sha(JSON.stringify([it.type ?? '', it.role ?? '', it.id ?? it.call_id ?? '', sample])).slice(0, 12);
+  }
+
+  function resolveTurnId(body, items, matchAt, kind) {
     const item = items[matchAt];
     const wireId = item?.id ?? item?.message_id ?? item?.uuid;
     if (typeof wireId === 'string' && wireId) return `wire:${wireId}`;
@@ -561,27 +561,12 @@ export function createRecallSessions(o = {}) {
     for (let i = 0; i < matchAt; i++) {
       if (isUserTurnItem(items[i], kind)) userOrdinal++;
     }
-    // Only query OpenCode message API on actual recall commands when no wire id exists.
-    if (ctx.client === 'opencode' && (!o.context || o.sessionMessages)) {
-      try {
-        const msgs = await (o.sessionMessages ?? openCodeMessages)(ctx.sid);
-        const userMsgs = (Array.isArray(msgs) ? msgs : []).filter((m) => m?.type === 'user');
-        const targetText = normalizeQuery(query);
-        for (let i = userMsgs.length - 1; i >= 0; i--) {
-          const m = userMsgs[i];
-          const mm = SESSION_RECALL_RE.exec(stripReminders(m.text ?? ''));
-          if (mm && normalizeQuery(mm[1] ?? '') === targetText && typeof m.id === 'string' && m.id) {
-            return `ocmsg:${m.id}`;
-          }
-        }
-        const byOrd = userMsgs[userOrdinal];
-        if (typeof byOrd?.id === 'string' && byOrd.id) return `ocmsg:${byOrd.id}`;
-      } catch {}
-    }
     if (typeof body?.previous_response_id === 'string' && body.previous_response_id) {
       return `delta:${body.previous_response_id}:${userOrdinal}`;
     }
-    return `turn:${userOrdinal}`;
+    if (matchAt === 0) return 'turn:0';
+    // Prefix anchor distinguishes post-compaction eras and repeated identical commands with zero CLI spawns.
+    return `turn:${userOrdinal}:${itemAnchor(items[0])}:${itemAnchor(items[matchAt - 1])}`;
   }
 
   /** Pin for this context, turn id, and query: re-validated stored text or freshly selected session. */
@@ -745,6 +730,23 @@ export function createRecallSessions(o = {}) {
         ? { type: 'text', text }
         : { type: 'text', text: asReminder(text) };
 
+  const wrapImage = (kind, png) => {
+    const b64 = Buffer.from(png).toString('base64');
+    if (kind === 'chat') return { type: 'image_url', image_url: { url: `data:image/png;base64,${b64}` } };
+    if (kind === 'responses') return { type: 'input_image', image_url: `data:image/png;base64,${b64}` };
+    return { type: 'image', source: { type: 'base64', media_type: 'image/png', data: b64 } };
+  };
+
+  const buildInjectedInfo = (pin, extra) => ({
+    status: 'injected',
+    source: pin.source,
+    id: String(pin.id).slice(0, 12),
+    turns_cut: pin.cut ?? 0,
+    source_truncated: Boolean(pin.sourceTruncated),
+    nested: (pin.nested ?? []).map((n) => ({ source: n.source, id: String(n.id).slice(0, 12), depth: n.depth, chars: n.chars, turns_cut: n.cut })),
+    ...extra,
+  });
+
   /**
    * Return a new body with recall attached at `matchAt` (preserving earlier prefix and all tools),
    * or null when no recall command is present or cannot be applied safely.
@@ -753,7 +755,6 @@ export function createRecallSessions(o = {}) {
   async function apply(body, headers, shape) {
     const kind = shape ?? (Array.isArray(body?.input) ? 'responses' : 'messages');
     const responses = kind === 'responses';
-    const chat = kind === 'chat';
     const items = responses ? (Array.isArray(body?.input) ? body.input : null) : Array.isArray(body?.messages) ? body.messages : null;
     if (!items) return null;
     const markType = responses ? 'input_text' : 'text';
@@ -784,7 +785,7 @@ export function createRecallSessions(o = {}) {
 
     const s = stats[resolved.client] ?? stats.opencode;
     const query = match[1] ?? '';
-    const turnId = await resolveTurnId(body, items, matchAt, resolved, query, kind);
+    const turnId = resolveTurnId(body, items, matchAt, kind);
     const pinnedResult = await pinFor(resolved, query, turnId);
 
     if (pinnedResult.status === 'pin_corrupt') return null;
@@ -802,33 +803,13 @@ export function createRecallSessions(o = {}) {
       const pin = pinnedResult.pin;
       const model = String(body.model ?? '');
       const format = o.formatFor ? o.formatFor(model, kind) : o.render ? 'image' : 'text';
+      const st = stats[pin.source] ?? s;
 
       if (format === 'text') {
         const { text: capped, textCut } = capTextRecall(pin.text, maxTextChars);
-        info = {
-          status: 'injected',
-          format: 'text',
-          midway,
-          answered,
-          match_at: matchAt,
-          source: pin.source,
-          id: String(pin.id).slice(0, 12),
-          chars: capped.length,
-          pages: 0,
-          turns_cut: pin.cut ?? 0,
-          pages_cut: 0,
-          text_cut: textCut,
-          source_truncated: Boolean(pin.sourceTruncated),
-          nested: (pin.nested ?? []).map((n) => ({ source: n.source, id: String(n.id).slice(0, 12), depth: n.depth, chars: n.chars, turns_cut: n.cut })),
-        };
-        const textType = responses ? 'input_text' : 'text';
         const payloadText = `<recalled-session id="${pin.id}" title="${String(pin.title ?? '').replace(/"/g, "'")}">\n${capped}\n</recalled-session>`;
-        content = [
-          wrapText(kind, note(pin, midway, query, 'text', 0, textCut)),
-          { type: textType, text: payloadText },
-          wrapText(kind, RECALL_OUTRO),
-        ];
-        const st = stats[pin.source] ?? s;
+        info = buildInjectedInfo(pin, { format: 'text', midway, answered, match_at: matchAt, chars: capped.length, pages: 0, pages_cut: 0, text_cut: textCut });
+        content = [wrapText(kind, note(pin, midway, query, 'text', 0, textCut)), { type: markType, text: payloadText }, wrapText(kind, RECALL_OUTRO)];
         st.injected++;
         st.textInjected++;
       } else {
@@ -842,41 +823,8 @@ export function createRecallSessions(o = {}) {
         }
         if (!hit?.imgs.length) return null;
         const imgs = hit.imgs;
-        info = {
-          status: 'injected',
-          format: 'image',
-          midway,
-          answered,
-          match_at: matchAt,
-          source: pin.source,
-          id: String(pin.id).slice(0, 12),
-          chars: pin.text.length,
-          pages: imgs.length,
-          turns_cut: pin.cut ?? 0,
-          pages_cut: hit.cut,
-          source_truncated: Boolean(pin.sourceTruncated),
-          nested: (pin.nested ?? []).map((n) => ({ source: n.source, id: String(n.id).slice(0, 12), depth: n.depth, chars: n.chars, turns_cut: n.cut })),
-        };
-        if (chat) {
-          content = [
-            { type: 'text', text: note(pin, midway, query, 'image', hit.cut) },
-            ...imgs.map((p) => ({ type: 'image_url', image_url: { url: `data:image/png;base64,${Buffer.from(p.png).toString('base64')}` } })),
-            { type: 'text', text: RECALL_OUTRO },
-          ];
-        } else if (responses) {
-          content = [
-            { type: 'input_text', text: note(pin, midway, query, 'image', hit.cut) },
-            ...imgs.map((p) => ({ type: 'input_image', image_url: `data:image/png;base64,${Buffer.from(p.png).toString('base64')}` })),
-            { type: 'input_text', text: RECALL_OUTRO },
-          ];
-        } else {
-          content = [
-            { type: 'text', text: asReminder(note(pin, midway, query, 'image', hit.cut)) },
-            ...imgs.map((p) => ({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: Buffer.from(p.png).toString('base64') } })),
-            { type: 'text', text: asReminder(RECALL_OUTRO) },
-          ];
-        }
-        const st = stats[pin.source] ?? s;
+        info = buildInjectedInfo(pin, { format: 'image', midway, answered, match_at: matchAt, chars: pin.text.length, pages: imgs.length, pages_cut: hit.cut });
+        content = [wrapText(kind, note(pin, midway, query, 'image', hit.cut)), ...imgs.map((p) => wrapImage(kind, p.png)), wrapText(kind, RECALL_OUTRO)];
         st.injected++;
         st.images += imgs.length;
       }

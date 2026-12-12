@@ -7,20 +7,30 @@ home = sh.ExpandEnvironmentStrings("%USERPROFILE%")
 local = sh.ExpandEnvironmentStrings("%LOCALAPPDATA%")
 
 Set wmi = GetObject("winmgmts:\\.\root\cimv2")
-If wmi.ExecQuery("SELECT ProcessId FROM Win32_Process WHERE Name='OpenCode.exe'").Count > 0 Then
+desktopExe = LCase(local & "\Programs\ai.opencode.desktop\OpenCode.exe")
+desktopOpen = False
+For Each p In wmi.ExecQuery("SELECT ExecutablePath FROM Win32_Process WHERE Name='OpenCode.exe'")
+  If LCase("" & p.ExecutablePath) = desktopExe Then desktopOpen = True
+Next
+If desktopOpen Then
   MsgBox "OpenCode dang mo." & vbCrLf & "Hay dong OpenCode (ca icon o khay), roi mo lai shortcut nay.", vbExclamation, "OpenCode (pxlite)"
   WScript.Quit 1
 End If
 ' The app is closed but its background service outlives it and keeps the old
 ' environment. Offer to stop it so the app restarts it with the proxy variables.
-Set svc = wmi.ExecQuery("SELECT ProcessId FROM Win32_Process WHERE Name='opencode-cli.exe'")
-If svc.Count > 0 Then
+' The service may be the Desktop sidecar (opencode-cli.exe) or the standalone CLI (opencode.exe).
+Set svc = wmi.ExecQuery("SELECT ProcessId, ExecutablePath FROM Win32_Process WHERE Name='opencode-cli.exe' OR Name='opencode.exe'")
+svcCount = 0
+For Each p In svc
+  If LCase("" & p.ExecutablePath) <> desktopExe Then svcCount = svcCount + 1
+Next
+If svcCount > 0 Then
   answer = MsgBox("Dich vu nen cua OpenCode (opencode-cli serve) van dang chay sau khi da dong app." & vbCrLf & _
     "Tat no de mo lai OpenCode qua pxlite?" & vbCrLf & vbCrLf & _
     "Viec OpenCode dang chay ngam (neu co) se bi dung.", vbYesNo + vbQuestion, "OpenCode (pxlite)")
   If answer <> vbYes Then WScript.Quit 1
   For Each p In svc
-    p.Terminate
+    If LCase("" & p.ExecutablePath) <> desktopExe Then p.Terminate
   Next
   WScript.Sleep 1500
 End If
@@ -29,6 +39,7 @@ sh.Run "wscript ""@@START_VBS@@""", 0, True
 WScript.Sleep 2000
 
 Set env = sh.Environment("PROCESS")
+env("PYTHONPYCACHEPREFIX") = "@@PYTHON_CACHE@@"
 env("HTTPS_PROXY") = "@@PROXY_URL@@"
 env("NODE_EXTRA_CA_CERTS") = "@@CA_BUNDLE@@"
 sh.Run """" & local & "\Programs\ai.opencode.desktop\OpenCode.exe""", 1, False
