@@ -18,6 +18,7 @@ import { RotatingLog } from './rotlog.mjs';
 import { classifyCompaction, decodeRequestBody } from './compat.mjs';
 import { listSessions, sessionInfo } from './recall-session.mjs';
 import { listOpenCodeSessions } from './recall-opencode-session.mjs';
+import { createPageRenderer, pageSpacing, recallLines } from './recall-pages.mjs';
 import { RECALL_INFO, claudeProjectDir, createRecallSessions } from './recall-sessions.mjs';
 
 const TESTED_PXPIPE = '0.16.0';
@@ -480,7 +481,13 @@ async function serve() {
   if (!disabled && !recallDisabled) {
     // Lazy-load the PNG renderer only when a vision-proven recall actually needs PNG output.
     let renderFnPromise = null;
+    let pagesPromise = null;
     const lazyRender = async (text, model) => {
+      const spacing = pageSpacing(model);
+      if (spacing) {
+        pagesPromise ??= createPageRenderer(PKG);
+        return (await pagesPromise)(recallLines(text), spacing);
+      }
       renderFnPromise ??= core('library.js').then((m) => m.renderTextToImages);
       const renderTextToImages = await renderFnPromise;
       return (await renderTextToImages(text, { model, reflow: true })).pages;
@@ -494,7 +501,7 @@ async function serve() {
       formatFor: (model) => recallFormatFor(model, isPxpipeSupportedModel),
       profileKeyFor: () => profileHash,
       maxChars: Number(process.env.PXLITE_RECALL_MAX_CHARS ?? 800_000),
-      maxImages: Number(process.env.PXLITE_RECALL_SESSION_MAX_IMAGES ?? 50),
+      maxImages: Number(process.env.PXLITE_RECALL_SESSION_MAX_IMAGES ?? 60),
     });
     stats.sessionRecall = sessionRecall.stats.claude;
     stats.openCodeSessionRecall = sessionRecall.stats.opencode;
@@ -649,11 +656,12 @@ if (isMainModule()) {
   else if (cmd === 'stop') stopCmd();
   else if (cmd === 'status') await statusCmd();
   else if (cmd === 'serve') { await ensureVendor(); await serve(); }
+  else if (cmd === 'recall') await (await import('./recall-command.mjs')).recallCmd(process.argv.slice(3));
   else if (cmd === 'sessions') await sessionsCmd(process.argv.slice(3));
   else if (cmd === 'setup') await (await import('./setup.mjs')).setupCmd(process.argv.slice(3), { pxliteMjs: fileURLToPath(import.meta.url), port: PORT, connectPort: CONNECT_PORT, stateDir: STATE_DIR });
   else if (cmd === 'recall-test') await (await import('./recall-test.mjs')).recallTest(process.argv.slice(3));
   else {
-    console.error('usage: pxlite [serve|stop|status|classify <file>...|sessions [--all] [words]|setup [claude-vscode|codex|opencode|autostart] [--undo] [--yes]|recall-test [--client ...] [--model ...] [--all] [--wait]]');
+    console.error('usage: pxlite [serve|stop|status|classify <file>...|sessions [--all] [words]|recall [words|id]|setup [claude-vscode|codex|opencode|autostart] [--undo] [--yes]|recall-test [--client ...] [--model ...] [--all] [--wait]]');
     process.exit(64);
   }
 }

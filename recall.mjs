@@ -30,15 +30,32 @@ export const RECALL_CONTENT_NOTE =
   'Each tool call is one line (file, command, pattern, skill or subagent task); tool output is not kept, except the first lines of a failure and subagent reports.';
 
 /**
+ * How to get exact values: the recalled text also exists as a file with short lines, so a search
+ * hit shows the whole passage instead of a slice of a huge JSON line.
+ * @param {{file:string, lines:number}|null} lookup  null when the file could not be written
+ * @param {string|null} transcript  raw Claude Code transcript, the only place that holds tool output
+ */
+export function recallLookupNote(lookup, transcript) {
+  return (
+    (lookup
+      ? `The same text is in a file: "${lookup.file}" (${lookup.lines} lines). Take the storyline from what is attached here; copy every exact value (path, id, number, name, quote) and anything hard to read from the file, not from an image. ` +
+        'Search it for several words at once (a|b|c), in Vietnamese and in English, with and without tone marks, then read only the turns around the hits, not the whole file. No hit does not mean it never happened: ask the user. '
+      : 'Confirm any exact value (path, id, number) with the user or the current files before acting on it. ') +
+    (transcript
+      ? `Tool output is only in the raw transcript; search it, never read it whole: rg -uu -F -m 5 "<exact text>" "${transcript}" | cut -c1-600.`
+      : 'Tool output was not kept; ask the user if you need it.')
+  );
+}
+
+/**
  * When to open the recalled session's source, and how. The images answer most questions, and
  * a transcript is megabytes of JSONL whose lines can each be megabytes, so a model that reads
  * it "to be safe" burns context for nothing; it may search it, never read it whole.
- * @param {string|null} file  Claude Code transcript path, or null (OpenCode: no file)
+ * @param {string} file  Claude Code transcript path
  */
 export function recallSourceNote(file) {
   const when =
     'Answer from the images first. Open the source only for something they do not show (a tool output, file contents, a cut text) or to confirm an exact value (id, path, number, password) before acting on it. ';
-  if (!file) return `${when}The source is an OpenCode session with no file on disk: ask the user before fetching it.`;
   return (
     when +
     `Then search, never read it whole: rg -uu -F -m 5 "<exact text>" "${file}" | cut -c1-600 (JSONL, one entry per line, some lines are megabytes).`
@@ -99,6 +116,22 @@ export function itemsToTranscript(items, toTurns, { maxCallChars = 160, numbers 
     // pxpipe numbers turns by item index; use the session-wide turn number instead.
     return numbers ? text.replace(/<(user|assistant) t="\d+">/, (_, r) => `<${r} t="${numbers[i]}">`) : text;
   });
+}
+
+/**
+ * A whole session as turns, across its compactions. A compaction summary only stands in for turns
+ * that are missing: the first one leads when the source starts with it (a continued session); the
+ * newest one is returned apart, for callers that have to cut old turns.
+ * @param {string[]} turns  every turn of the session
+ * @param {string[]} summaries  compaction summaries, oldest first
+ * @param {boolean} startsWithSummary  no turn stands before the first summary
+ */
+export function wholeSession(turns, summaries, startsWithSummary) {
+  const wrap = (s) => `<earlier-summary>\n${s}\n</earlier-summary>`;
+  return {
+    turns: startsWithSummary && summaries.length ? [wrap(summaries[0]), ...turns] : turns,
+    summary: summaries.length ? wrap(summaries.at(-1)) : null,
+  };
 }
 
 /**

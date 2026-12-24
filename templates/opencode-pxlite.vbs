@@ -7,9 +7,9 @@ home = sh.ExpandEnvironmentStrings("%USERPROFILE%")
 local = sh.ExpandEnvironmentStrings("%LOCALAPPDATA%")
 
 Set wmi = GetObject("winmgmts:\\.\root\cimv2")
-desktopExe = LCase(local & "\Programs\ai.opencode.desktop\OpenCode.exe")
+desktopExe = LCase(local & "\Programs\ai.opencode.desktop\opencode-desktop.exe")
 desktopOpen = False
-For Each p In wmi.ExecQuery("SELECT ExecutablePath FROM Win32_Process WHERE Name='OpenCode.exe'")
+For Each p In wmi.ExecQuery("SELECT ExecutablePath FROM Win32_Process WHERE Name='opencode-desktop.exe'")
   If LCase("" & p.ExecutablePath) = desktopExe Then desktopOpen = True
 Next
 If desktopOpen Then
@@ -42,4 +42,4 @@ Set env = sh.Environment("PROCESS")
 env("PYTHONPYCACHEPREFIX") = "@@PYTHON_CACHE@@"
 env("HTTPS_PROXY") = "@@PROXY_URL@@"
 env("NODE_EXTRA_CA_CERTS") = "@@CA_BUNDLE@@"
-sh.Run """" & local & "\Programs\ai.opencode.desktop\OpenCode.exe""", 1, False
+sh.Run """" & local & "\Programs\ai.opencode.desktop\opencode-desktop.exe""", 1, False

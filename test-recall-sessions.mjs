@@ -325,18 +325,36 @@ test('listCandidates finds OpenCode sessions stored under the other drive-letter
 });
 
 // The note says when the source may be opened and how: search with rg, never read whole.
-test('recall note names the transcript and how to search it; an OpenCode source asks the user', async () => {
+test('recall note names the text file first, and the raw transcript only for tool output', async () => {
   const withFile = candidates.map((c) => (c.source === 'claude' ? { ...c, file: 'C:\\t\\aaaa.jsonl' } : c));
   const { r } = harness({ list: async () => withFile.filter((c) => !c.parentID) });
   const ask = (text) => ({ model: 'gpt-6.1-terra', prompt_cache_key: 'ses_current', input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text }] }] });
   const claudeNote = (await r.apply(ask('recall aaaaaaaa'), new Headers())).input[0].content[0].text;
-  assert.match(claudeNote, /Answer from the images first/);
+  assert.match(claudeNote, /The same text is in a file: "[^"]+\.txt"/);
+  assert.match(claudeNote, /copy every exact value .* from the file, not from an image/);
   assert.ok(claudeNote.includes('rg -uu -F -m 5 "<exact text>" "C:\\t\\aaaa.jsonl"'), claudeNote);
   assert.match(claudeNote, /never read it whole/);
   assert.match(claudeNote, /Each tool call is one line/);
   assert.doesNotMatch(claudeNote, /exact values \(names, numbers, passwords\) are in the images/);
   const { r: r2 } = harness();
   const ocNote = (await r2.apply(ask('recall vault note'), new Headers())).input[0].content[0].text;
-  assert.match(ocNote, /OpenCode session with no file on disk: ask the user/);
+  assert.match(ocNote, /The same text is in a file: "[^"]+\.txt"/);
+  assert.match(ocNote, /Tool output was not kept; ask the user/);
   assert.doesNotMatch(ocNote, /rg -uu/);
+});
+
+test('sessionInfo: a desktop custom-title is read, wins over ai-title, and the newest one counts', async () => {
+  const { sessionInfo } = await import('./recall-session.mjs');
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pxlite-title-'));
+  try {
+    const f = path.join(dir, 's.jsonl');
+    const write = (rows) => { fs.writeFileSync(f, rows.map((r) => JSON.stringify(r)).join('\n') + '\n'); return fs.statSync(f).size; };
+    assert.equal(sessionInfo(f, write([{ type: 'custom-title', customTitle: 'old' }, { type: 'custom-title', customTitle: 'new' }, { type: 'ai-title', aiTitle: 'ai' }])).title, 'new');
+    assert.equal(sessionInfo(f, write([{ type: 'ai-title', aiTitle: 'ai' }])).title, 'ai');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

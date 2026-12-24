@@ -1,0 +1,16 @@
+Tôi đã bỏ hẳn bước nén tự động vì nó làm mất ngữ cảnh ở giữa phiên.
+Lỗi này chỉ xảy ra khi máy chủ khởi động lại trong lúc đang ghi dở tệp.
+Bạn đừng xoá thư mục sao lưu cũ cho tới khi tôi kiểm tra xong.
+Mình thống nhất giữ cổng mặc định, chỉ đổi thời gian chờ thành chín giây.
+Phần đăng nhập vẫn chưa ổn, nên tạm thời hoãn việc phát hành sang tuần sau.
+Bảng kết quả cho thấy cách thứ hai nhanh hơn nhưng tốn bộ nhớ gấp ba.
+Nguyên nhân gốc là hai tiến trình cùng khoá một tệp cấu hình.
+Tôi không đồng ý sửa ở tầng giao diện, phải sửa ở chỗ đọc dữ liệu.
+Sau khi cập nhật, biểu tượng ngoài màn hình không mở được ứng dụng nữa.
+Hãy viết thử một bản ngắn trước, đủ dùng rồi mới mở rộng thêm.
+Kiểm thử cuối cùng còn hỏng một trường hợp, do sai múi giờ của máy.
+Chúng ta quyết định không dùng thư viện ngoài cho phần vẽ biểu đồ.
+Người dùng phàn nàn rằng thông báo hiện quá lâu và che mất nút bấm.
+Đường dẫn cũ vẫn phải chạy được thêm ít nhất hai phiên bản nữa.
+Lần trước tôi hiểu nhầm yêu cầu, bạn muốn giữ nguyên thứ tự các cột.
+Bản vá này chỉ chữa triệu chứng, chưa đụng tới nguyên nhân thật sự.

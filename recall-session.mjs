@@ -17,7 +17,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { RECALL_CONTENT_NOTE, RECALL_OUTRO, fitRecent, recallSourceNote } from './recall.mjs';
+import { RECALL_CONTENT_NOTE, RECALL_OUTRO, fitRecent, recallSourceNote, wholeSession } from './recall.mjs';
 import { asReminder, claudeTurnsOf } from './recall-claude.mjs';
 
 export const SESSION_RECALL_RE = /^\s*recall(?:\s+([^\n]{1,80}?))?\s*$/i;
@@ -64,12 +64,14 @@ const parseLines = (text, dropFirst) =>
     })
     .filter(Boolean);
 
-/** Title (latest ai-title) and opening prompt of a transcript, from its two ends only. */
+/** Title (custom-title, else ai-title) and opening prompt of a transcript, from its two ends only. */
 export function sessionInfo(file, size) {
   const head = parseLines(readSlice(file, 0, Math.min(size, 96 * 1024)), false);
   const tailLen = Math.min(size, 256 * 1024);
   const tail = parseLines(readSlice(file, size - tailLen, tailLen), size > tailLen);
-  const title = [...tail, ...head].filter((e) => e.type === 'ai-title' && e.aiTitle).map((e) => e.aiTitle).at(-1) ?? '';
+  // tail before head: the last entry of the tail is the newest. A name set by the user or the desktop app wins.
+  const latest = (type, key) => (tail.filter((e) => e.type === type && e[key]).at(-1) ?? head.filter((e) => e.type === type && e[key]).at(-1))?.[key];
+  const title = latest('custom-title', 'customTitle') ?? latest('ai-title', 'aiTitle') ?? '';
   let first = '';
   for (const e of head) {
     if (e.type !== 'user' || e.isMeta || e.isSidechain || e.isCompactSummary || !e.message) continue;
@@ -136,16 +138,16 @@ export function pickSession(sessions, query, infoOf = (s) => sessionInfo(s.file,
   return null;
 }
 
-/** The earlier session as image pages: the era after its last compaction, led by that compaction's summary. */
-export function sessionTurns(buf) {
+/** The whole earlier session (see wholeSession): `turns`, and the newest compaction `summary` or null. */
+export function sessionParts(buf) {
   const entries = parseLines(buf, false);
-  const lastBoundary = entries.findLastIndex((e) => e.type === 'system' && e.subtype === 'compact_boundary');
-  const era = entries.slice(lastBoundary + 1);
-  const turns = claudeTurnsOf(era);
-  const summary = lastBoundary >= 0 ? era.find((e) => e.isCompactSummary && e.message) : null;
-  const summaryText = summary ? typedText(summary.message) || blocksOf(summary.message.content).map((b) => b.text ?? '').join('\n').trim() : '';
-  return summaryText ? [`<earlier-summary>\n${summaryText}\n</earlier-summary>`, ...turns] : turns;
+  const textOf = (e) => typedText(e.message) || blocksOf(e.message.content).map((b) => b.text ?? '').join('\n').trim();
+  const first = entries.findIndex((e) => e.isCompactSummary && e.message);
+  const summaries = entries.filter((e) => e.isCompactSummary && e.message).map(textOf).filter(Boolean);
+  return wholeSession(claudeTurnsOf(entries), summaries, first >= 0 && !claudeTurnsOf(entries.slice(0, first)).length);
 }
+
+export const sessionTurns = (buf) => sessionParts(buf).turns;
 
 const MAX_NESTED_DEPTH = 2;
 const NESTED_RECALL_RE = /^[ \t]*recall[ \t]+([^\n]{1,80}?)[ \t]*$/gim;

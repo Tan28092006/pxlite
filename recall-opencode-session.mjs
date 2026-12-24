@@ -4,7 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { fitRecent, RECALL_OUTRO } from './recall.mjs';
+import { fitRecent, RECALL_OUTRO, wholeSession } from './recall.mjs';
 import { SESSION_RECALL_RE } from './recall-session.mjs';
 import { errorLine, reportBlock, toolCallLines } from './tool-lines.mjs';
 
@@ -25,7 +25,7 @@ function cliEnvWithoutProxy() {
  *  Strips proxy variables so localhost CLI calls never loop back through pxlite. */
 export async function openCodeApi(route) {
   const cli = process.env.PXLITE_OPENCODE_CLI || (process.platform === 'win32'
-    ? path.join(process.env.LOCALAPPDATA ?? '', 'Programs', 'ai.opencode.desktop', 'resources', 'opencode-cli.exe')
+    ? path.join(process.env.LOCALAPPDATA ?? '', 'Programs', 'ai.opencode.desktop', 'opencode-cli.exe')
     : 'opencode');
   const isNodeScript = /\.(?:m?js|cjs)$/i.test(cli);
   const cmd = isNodeScript ? process.execPath : cli;
@@ -47,11 +47,15 @@ export async function listOpenCodeSessions(directory) {
   return result.data;
 }
 
+/** Read limit of one session: 25 pages of 200 messages, newest kept. */
+export const OPENCODE_MAX_MESSAGES = 5000;
+const MESSAGE_PAGES = OPENCODE_MAX_MESSAGES / 200;
+
 export async function openCodeMessages(id) {
   let cursor;
   const all = [];
   let truncated = false;
-  for (let page = 0; page < 3; page++) {
+  for (let page = 0; page < MESSAGE_PAGES; page++) {
     const params = new URLSearchParams({ limit: '200' });
     if (cursor) params.set('cursor', cursor);
     else params.set('order', 'desc');
@@ -60,7 +64,7 @@ export async function openCodeMessages(id) {
     all.push(...result.data);
     cursor = result.cursor?.next;
     if (!cursor || !result.data.length) break;
-    if (page === 2 && cursor) truncated = true;
+    if (page === MESSAGE_PAGES - 1) truncated = true;
   }
   const ordered = all.reverse();
   if (truncated) Object.defineProperty(ordered, OPENCODE_TRUNCATED, { value: true, enumerable: false });
@@ -89,11 +93,12 @@ export function selectOpenCodeSession(sessions, sid, query) {
  * one line per tool call (tool-lines.mjs); the first lines of a failed call; subagent
  * results (synthetic messages). Consecutive assistant messages form one turn. Dropped:
  * reasoning, successful tool output, skill bodies, system notices, idle markers.
+ * The whole session is kept (see wholeSession): `turns`, and the newest compaction `summary` or null.
  */
-export function openCodeTurns(messages) {
+export function openCodeParts(messages) {
   const turns = [];
-  const boundary = messages.findLastIndex((m) => m.type === 'compaction' && typeof m.summary === 'string' && m.summary.trim());
-  if (boundary >= 0) turns.push(`<earlier-summary>\n${messages[boundary].summary.trim()}\n</earlier-summary>`);
+  const summaries = [];
+  let startsWithSummary = false;
   const seen = new Set();
   let n = 0;
   let run = [];
@@ -101,8 +106,11 @@ export function openCodeTurns(messages) {
     if (run.length) turns.push(`<assistant t="${n++}">\n${run.join('\n')}\n</assistant>`);
     run = [];
   };
-  for (const m of messages.slice(boundary + 1)) {
-    if (m?.type === 'user') {
+  for (const m of messages) {
+    if (m?.type === 'compaction' && typeof m.summary === 'string' && m.summary.trim()) {
+      if (!summaries.length) startsWithSummary = !turns.length && !run.length;
+      summaries.push(m.summary.trim());
+    } else if (m?.type === 'user') {
       const files = (Array.isArray(m.files) ? m.files : []).map((f) =>
         String(f?.mime ?? '').startsWith('image/') ? `[image${f?.name ? `: ${f.name}` : ''}]` : `[file: ${f?.name ?? f?.mime ?? 'attachment'}]`,
       );
@@ -124,8 +132,10 @@ export function openCodeTurns(messages) {
     }
   }
   flush();
-  return turns;
+  return wholeSession(turns, summaries, startsWithSummary);
 }
+
+export const openCodeTurns = (messages) => openCodeParts(messages).turns;
 
 const MAX_NESTED_DEPTH = 2;
 const NESTED_RECALL_RE = /^[ \t]*recall[ \t]+([^\n]{1,80}?)[ \t]*$/gim;

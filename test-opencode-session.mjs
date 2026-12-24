@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createOpenCodeSessionRecall, selectOpenCodeSession, openCodeTurns } from './recall-opencode-session.mjs';
+import { createOpenCodeSessionRecall, selectOpenCodeSession, openCodeParts, openCodeTurns } from './recall-opencode-session.mjs';
 
 const sessions = [
   { id: 'ses_current', title: 'current', location: { directory: 'D:\\NASA' }, time: { updated: 40 } },
@@ -46,12 +46,15 @@ test('OpenCode turns keep one line per call, errors, subagent results and attach
   for (const gone of [/OUTPUT-BODY/, /AAAA/, /tool catalog/, /\+b/, /<subagent /]) assert.doesNotMatch(all, gone);
 });
 
-test('last completed compaction summary replaces earlier era', () => {
-  assert.deepEqual(openCodeTurns([
-    { type: 'user', text: 'obsolete' },
-    { type: 'compaction', summary: 'summary' },
-    { type: 'user', text: 'new request' },
-  ]), ['<earlier-summary>\nsummary\n</earlier-summary>', '<user t="0">\nnew request\n</user>']);
+test('turns before a compaction are kept; a summary leads only when nothing stands before it', () => {
+  const later = [{ type: 'compaction', summary: 'second' }, { type: 'user', text: 'new request' }];
+  assert.deepEqual(openCodeParts([{ type: 'user', text: 'first request' }, ...later]), {
+    turns: ['<user t="0">\nfirst request\n</user>', '<user t="1">\nnew request\n</user>'],
+    summary: '<earlier-summary>\nsecond\n</earlier-summary>',
+  });
+  assert.deepEqual(openCodeTurns([{ type: 'compaction', summary: 'first' }, { type: 'user', text: 'a' }, ...later]), [
+    '<earlier-summary>\nfirst\n</earlier-summary>', '<user t="0">\na\n</user>', '<user t="1">\nnew request\n</user>',
+  ]);
 });
 
 test('responses recall pins transcript and never attaches for unverified id', async () => {

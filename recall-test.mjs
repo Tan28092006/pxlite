@@ -19,7 +19,7 @@ const PROXY = process.env.HTTPS_PROXY || `http://127.0.0.1:${Number(PORT) + 1}`;
 export const OPENCODE_CLI =
   process.env.PXLITE_OPENCODE_CLI ||
   (process.platform === 'win32'
-    ? path.join(process.env.LOCALAPPDATA ?? '', 'Programs', 'ai.opencode.desktop', 'resources', 'opencode-cli.exe')
+    ? path.join(process.env.LOCALAPPDATA ?? '', 'Programs', 'ai.opencode.desktop', 'opencode-cli.exe')
     : 'opencode');
 
 const password = () => `VAULT-${crypto.randomBytes(2).toString('hex').toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
@@ -71,10 +71,10 @@ async function deleteOcSession(id) {
 
 /** Remove pins that hold this test's password, so a random secret never persists. */
 function scrubPins(secret) {
-  for (const dir of [path.join(os.homedir(), '.pxpipe', 'recall-pins-any'), path.join(os.homedir(), '.pxpipe', 'opencode-session-pins')]) {
+  for (const dir of [path.join(os.homedir(), '.pxpipe', 'recall-pins-v2'), path.join(os.homedir(), '.pxpipe', 'recall-pins-any'), path.join(os.homedir(), '.pxpipe', 'opencode-session-pins')]) {
     let names;
     try {
-      names = fs.readdirSync(dir).filter((n) => n.endsWith('.json'));
+      names = fs.readdirSync(dir).filter((n) => /\.(json|txt)$/.test(n));
     } catch {
       continue;
     }

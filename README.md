@@ -97,11 +97,19 @@ The model says which session it loaded and asks what to do next.
 - `recall <id>`: an OpenCode `ses_…` id or a Claude Code session uuid or its first 6+ characters.
 - `pxlite sessions [--all] [words]`: lists names and ids of both sources (`--all` covers every project).
 - A miss attaches no images and lists the recent sessions; type `recall <id>` after it (the last command wins).
-- The chosen turns are pinned per session and query in `~/.pxpipe/recall-pins-any/` as plaintext (mode 0600, newest 50 kept), so a newer session appearing later cannot change the bytes and break the cache; the source transcript may even be deleted afterwards.
-- Runs for every model pxpipe images (config scope) and in every request shape: Anthropic Messages, Responses, and Chat Completions (`opencode/*`). Codex requests are excluded. Size bounds: `PXLITE_RECALL_SESSION_MAX_IMAGES` (12), `PXLITE_RECALL_MAX_CHARS` (200000).
-- The recall turn is answered from the images alone: `tools`, `tool_choice` and `parallel_tool_calls` are removed from that one request, so the model cannot open a transcript or DB instead of reading. The next request carries them again. `PXLITE_RECALL_KEEP_TOOLS=1` keeps them.
+- The chosen turns are pinned per session, turn and query in `~/.pxpipe/recall-pins-v2/` as plaintext (mode 0600, newest 50 kept), so a newer session appearing later cannot change the bytes and break the cache. If the source session is deleted, the pin is no longer used.
+- Next to each pin, `<key>.txt` holds the same text with short lines. The recall note sends the model there for exact values, and on Claude each image is labelled with the file lines it shows. It is deleted with its pin.
+- Claude pages use `recall-pages.mjs`: redrawn Vietnamese letters, rows broken at spaces, every turn on a new row, spacing per model (`recall-eval/pages/RESULTS.md`). Other models keep the stock renderer.
+- Runs for every model pxpipe images (config scope) and in every request shape: Anthropic Messages, Responses, and Chat Completions (`opencode/*`). Codex requests are excluded. Size bounds: `PXLITE_RECALL_SESSION_MAX_IMAGES` (60), `PXLITE_RECALL_MAX_CHARS` (800000).
+- `tools`, `tool_choice` and `parallel_tool_calls` are left untouched on the recall turn.
 - `pxlite status` reports `sessionRecall` (Claude Code context) and `openCodeSessionRecall` (OpenCode context); both count every injection, whichever client's session was loaded.
 - Collapsed history keeps one line per tool call, every assistant text, failures and subagent reports, and drops tool output; a compaction summary stays whole: see `patches/README.md`.
+
+### In Claude Code, without the proxy
+
+Copy `templates/claude-skill-recall/` to `~/.claude/skills/recall/`, then type `/recall`, `/recall <words>` or `/recall <id>` in the CLI or the desktop app.
+The skill runs `pxlite recall`, which prints the same note as above plus page files in `~/.pxpipe/recall-view/` (newest 10 recalls kept) for Claude to open with Read.
+Claude Code's traffic does not pass through pxlite, so stopping the proxy does not affect it.
 
 ### Testing recall
 
@@ -114,7 +122,7 @@ Test sessions and any pin holding the password are deleted afterwards.
 `--wait` blocks until the proxy has been restarted with the current `pxlite.mjs`; without it the command warns when the running proxy is stale.
 
 The OpenCode API is read-only (no direct DB access). `PXLITE_OPENCODE_CLI` overrides the executable path.
-The OpenCode message API keeps at most the newest 600 messages; recall retains the latest compaction summary and, after it, user text with attachment markers, assistant text, one line per tool call, failed-call errors and subagent results; tool output, reasoning and system notices are omitted.
+Recall reads up to the newest 5,000 messages of an OpenCode session and keeps the whole conversation, also from before its compactions: user text with attachment markers, assistant text, one line per tool call, failed-call errors and subagent results; tool output, reasoning and system notices are omitted. A compaction summary is added only when turns before it are missing (a continued session, or old turns cut by a size limit).
 
 ## Undo
 

@@ -230,7 +230,7 @@ async function opencode(env, flags) {
     console.log('opencode: removed', lnk);
     return;
   }
-  const exe = path.join(process.env.LOCALAPPDATA ?? '', 'Programs', 'ai.opencode.desktop', 'OpenCode.exe');
+  const exe = path.join(process.env.LOCALAPPDATA ?? '', 'Programs', 'ai.opencode.desktop', 'opencode-desktop.exe');
   if (!fs.existsSync(exe)) {
     console.error(`opencode: ${exe} not found; install OpenCode desktop first.`);
     process.exit(1);
