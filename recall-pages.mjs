@@ -2,8 +2,7 @@
 //   - a plain text file (short lines, real line breaks) the model searches for exact values;
 //   - PNG pages for the storyline, each labelled with the range of file lines it shows.
 // Page rules: a turn starts on a new row, rows break at spaces, ↵ marks a line break inside a turn.
-import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { encodeGrayPng } from './glyphs/png.js';
 
 const PAD = 4;
 const PAGE_W = 1568; // Claude: never resized, 56 x 26 patches of 28 px
@@ -14,8 +13,8 @@ const FILE_LINE = 400; // grep and read tools hide the rest of lines over 2,000 
 const TURN_START = /^<(?:(?:user|assistant) t="|\/?recalled-session\b|earlier-summary>)|^\[\u2026 \d+ earlier turn/;
 
 /**
- * Extra blank pixels per Claude model, or null for other models (they keep the stock renderer).
- * Chosen 2026-12-24 as the point where more tokens stop buying accuracy: recall-eval/pages/RESULTS.md.
+ * Extra blank pixels per Claude model, or null for models recall does not support.
+ * Chosen 2026-12-24 as the point where more tokens stop buying accuracy: recall-eval/RESULTS.md.
  */
 export function pageSpacing(model) {
   const m = String(model ?? '').toLowerCase();
@@ -109,10 +108,11 @@ export function composeLetter(ch, asciiPixels) {
   return cell;
 }
 
-/** @param {string} pkg vendored pxpipe-proxy directory (font atlases, escapes, PNG encoder) */
-export async function createPageRenderer(pkg) {
-  const load = (f) => import(pathToFileURL(path.join(pkg, 'dist', 'core', f)).href);
-  const [text, png, atlas] = await Promise.all([load('render.js'), load('png.js'), load('atlas-gray.js')]);
+// Control, combining, zero-width and variation characters draw nothing, so they need no escape.
+const INVISIBLE = /[\u0000-\u001f\u007f-\u009f\u0300-\u036f\u200b-\u200d\u2060\ufeff\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/u;
+
+export async function createPageRenderer() {
+  const atlas = await import('./glyphs/atlas-gray.js'); // 4 MB, loaded only to draw
   const fromAtlas = (ch) => {
     const r = atlas.atlasGrayRank(ch.codePointAt(0));
     if (r < 0) return null;
@@ -131,6 +131,24 @@ export async function createPageRenderer(pkg) {
       memo.set(ch, g);
     }
     return g;
+  };
+
+  /** The line as drawn: a tab becomes → up to the next 4-cell stop, a letter without a glyph its code point. */
+  const drawable = (line) => {
+    let out = '';
+    let col = 0;
+    for (const ch of line) {
+      if (ch === '\t') {
+        const span = 4 - (col % 4);
+        out += '\u2192'.padEnd(span);
+        col += span;
+      } else {
+        const g = glyph(ch);
+        out += g || INVISIBLE.test(ch) ? ch : `[U+${ch.codePointAt(0).toString(16).toUpperCase()}]`;
+        col += g?.cells ?? 1;
+      }
+    }
+    return out;
   };
 
   /** Rows of a page: file lines packed into rows of `cols` cells, broken at spaces. */
@@ -161,7 +179,7 @@ export async function createPageRenderer(pkg) {
     lines.forEach((line, i) => {
       if (TURN_START.test(line.text)) flush();
       at = i;
-      const clean = text.escapeMissingGlyphs(text.expandTabsInLine(line.text));
+      const clean = drawable(line.text);
       for (const word of clean.match(/ +|[^ ]+/g) ?? []) add(word);
       const next = lines[i + 1];
       if (!next || TURN_START.test(next.text)) return;
@@ -210,7 +228,7 @@ export async function createPageRenderer(pkg) {
           x += cw * (gl?.cells ?? 1);
         }
       });
-      pages.push({ png: await png.encodeGrayPng(px, width, height), width, height, from: page[0].from, to: page.at(-1).to });
+      pages.push({ png: await encodeGrayPng(px, width, height), width, height, from: page[0].from, to: page.at(-1).to });
     }
     return pages;
   };

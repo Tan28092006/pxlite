@@ -358,3 +358,17 @@ test('sessionInfo: a desktop custom-title is read, wins over ai-title, and the n
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('a transcript OpenCode wrote for its own session is a copy, not a Claude Code session', async (t) => {
+  const { sessionInfo } = await import('./recall-session.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'px-copy-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const copyOf = (entry) => {
+    const file = path.join(dir, 'a.jsonl');
+    fs.writeFileSync(file, `${JSON.stringify({ type: 'x', long: 'y'.repeat(200_000) })}\n${JSON.stringify(entry)}\n`);
+    return sessionInfo(file, fs.statSync(file).size).copy;
+  };
+  const message = { role: 'user', content: 'quoted: "entrypoint":"opencode"' };
+  for (const entrypoint of ['opencode', 'sdk-ts']) assert.equal(copyOf({ type: 'user', entrypoint, message }), true);
+  for (const entrypoint of ['cli', 'claude-desktop', 'sdk-cli', undefined]) assert.equal(copyOf({ type: 'user', entrypoint, message }), false);
+});

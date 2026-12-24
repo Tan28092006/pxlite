@@ -1,11 +1,7 @@
 // Explicit on-demand session recall across OpenCode and Claude Code transcripts.
-// Triggered ONLY when the user types a single-line "recall" / "recall <words|id>" command.
-//   - Attaches at the command turn (`matchAt`) so the earlier conversation prefix stays cache-stable.
-//   - Never mutates tools, tool_choice, parallel_tool_calls, reasoning, or native cache markers.
 //   - Pins chosen turns under ~/.pxpipe/recall-pins-v2 keyed by client, project, canonical Windows
 //     directory, target session id, command turn id, and normalized query.
 //   - Re-validates source project/directory/access on pin hit before reusing cached text or images.
-//   - Supports PNG attachment (proven vision models) and verbatim text attachment (text-only / unverified).
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -192,12 +188,14 @@ export const isCandidate = (s, ctx) => !!s?.id && s.id !== ctx.sid && !s.parentI
 export async function listCandidates(ctx, listOpenCode = listOpenCodeSessions) {
   const out = [];
   if (ctx?.dir) {
-    for (const s of listSessions(claudeProjectDir(ctx.dir)).slice(0, MAX_CANDIDATES)) {
+    for (const s of listSessions(claudeProjectDir(ctx.dir))) {
+      if (out.length >= MAX_CANDIDATES) break;
       if (s.size < MIN_CLAUDE_BYTES || !isCandidate(s, ctx)) continue;
       let info = { title: '', first: '' };
       try {
         info = sessionInfo(s.file, s.size);
       } catch {}
+      if (info.copy) continue;
       out.push({ source: 'claude', id: s.id, title: info.title || info.first.slice(0, 60), first: info.first, when: s.mtimeMs, file: s.file, dir: ctx.dir });
     }
     const seen = new Set();

@@ -4,12 +4,10 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { createPageRenderer, pageSpacing, recallLines } from './recall-pages.mjs';
 import { createRecallSessions } from './recall-sessions.mjs';
 
-const PKG = path.join(path.dirname(fileURLToPath(import.meta.url)), 'vendor', 'pxpipe-proxy');
-const render = await createPageRenderer(PKG);
+const render = await createPageRenderer();
 const join = (lines) => lines.map((l) => l.text + l.joint).join('').slice(0, -1);
 const turn = (n, body) => `<${n % 2 ? 'assistant' : 'user'} t="${n}">\n${body}\n</${n % 2 ? 'assistant' : 'user'}>`;
 
@@ -82,8 +80,8 @@ test('recall names a searchable file, labels pages with its lines, and removes i
   fs.rmSync(pinDir, { recursive: true, force: true });
 });
 
-test('pxlite recall (Claude Code): page files on disk, a stable answer, and a list when nothing matches', async () => {
-  const { recallForClaudeCode } = await import('./recall-command.mjs');
+test('pxlite recall: page files on disk, a stable answer, and a list when nothing matches', async () => {
+  const { recall } = await import('./recall-command.mjs');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'px-view-'));
   const o = {
     sid: '00000000-0000-4000-8000-000000000001', dir: 'D:\\X',
@@ -92,14 +90,14 @@ test('pxlite recall (Claude Code): page files on disk, a stable answer, and a li
     turns: async () => Array.from({ length: 300 }, (_, i) => turn(i, 'nội dung '.repeat(40).trim())),
     verifySource: async () => true,
   };
-  const said = await recallForClaudeCode('kế  hoạch', o);
+  const said = await recall('kế  hoạch', o);
   const pages = said.split('\n').filter((l) => l.endsWith('.png'));
   assert.ok(pages.length > 1);
   assert.ok(pages.every((f) => fs.readFileSync(f).subarray(1, 4).toString() === 'PNG'));
   assert.ok(said.includes(`the ${pages.length} page file(s)`));
-  assert.equal(await recallForClaudeCode('kế hoạch', o), said);
-  assert.match(await recallForClaudeCode('không có', o), /no matching earlier session/);
-  for (let i = 0; i < 12; i++) await recallForClaudeCode('kế hoạch', { ...o, sid: `00000000-0000-4000-8000-0000000001${10 + i}` });
+  assert.equal(await recall('kế hoạch', o), said);
+  assert.match(await recall('không có', o), /no matching earlier session/);
+  for (let i = 0; i < 12; i++) await recall('kế hoạch', { ...o, sid: `00000000-0000-4000-8000-0000000001${10 + i}` });
   assert.equal(fs.readdirSync(o.viewDir).length, 10, 'only the newest views are kept');
   fs.rmSync(root, { recursive: true, force: true });
 });

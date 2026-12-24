@@ -1,29 +1,52 @@
-// `pxlite recall [words|id]`: the same recall as the proxy's, for Claude Code, without the proxy.
-// The /recall command runs it; it prints the note and the page files, which Claude opens with Read.
+// `pxlite recall [words|id]`: what /recall runs in Claude Code and OpenCode.
+// Prints the recall note and the page files, which the model opens with its own Read tool.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { openCodeModel } from './recall-opencode-session.mjs';
 import { createPageRenderer, pageSpacing, recallLines } from './recall-pages.mjs';
-import { RECALL_INFO, contextOf, createRecallSessions } from './recall-sessions.mjs';
+import { claudeModel } from './recall-session.mjs';
+import { RECALL_INFO, contextOf, createRecallSessions, findClaudeTranscript } from './recall-sessions.mjs';
 
-const PKG = path.join(path.dirname(fileURLToPath(import.meta.url)), 'vendor', 'pxpipe-proxy');
 const KEEP_VIEWS = 10;
+
+/** Page size, spacing and reading accuracy were measured on Claude only, so no other model gets pages. */
+export const isClaude = (model) => /(?:^|[^a-z])(?:claude|opus|sonnet|haiku|fable)(?![a-z])/i.test(String(model ?? ''));
+
+/**
+ * The session that runs the command, from the variables its shell tool sets. OpenCode comes first:
+ * started from a Claude Code terminal, it still carries Claude Code's variable.
+ */
+export async function askingSession(env = process.env, modelOf = { opencode: openCodeModel, claude: claudeModel }) {
+  if (env.OPENCODE_SESSION_ID) {
+    const sid = env.OPENCODE_SESSION_ID;
+    return { client: 'opencode', sid, model: await modelOf.opencode(sid) };
+  }
+  const sid = env.CLAUDE_CODE_SESSION_ID;
+  if (!sid) throw new Error('pxlite recall runs inside a Claude Code or OpenCode session: type /recall there');
+  const file = findClaudeTranscript(sid);
+  // A session's first prompt may not be on disk yet; Claude Code without a known model is Claude.
+  return { client: 'claude', sid, model: (file && modelOf.claude(file)) || 'claude' };
+}
 
 /**
  * @param {string} query  what the user typed after /recall
- * @param {object} o  sid, dir of the asking session; viewDir for page files; the rest goes to createRecallSessions
+ * @param {object} o  client, sid, model, dir of the asking session; viewDir for page files; the rest goes to createRecallSessions
  * @returns {Promise<string>} text for the model
  */
-export async function recallForClaudeCode(query, { sid, dir, viewDir = path.join(os.homedir(), '.pxpipe', 'recall-view'), ...o }) {
+export async function recall(query, { client = 'claude', sid, model = 'claude', dir, viewDir = path.join(os.homedir(), '.pxpipe', 'recall-view'), ...o }) {
+  if (!isClaude(model)) {
+    return `Recall was not loaded: it works with Claude models only, and this session is using "${model ?? 'an unknown model'}". Do not look for the earlier session another way. Tell the user to switch to a Claude model and type /recall again.`;
+  }
   const words = String(query ?? '').replace(/\s+/g, ' ').trim();
-  const render = await createPageRenderer(PKG);
+  const render = await createPageRenderer();
+  const header = client === 'opencode' ? 'x-opencode-session-id' : 'x-claude-code-session-id';
   const sessions = createRecallSessions({
     maxChars: Number(process.env.PXLITE_RECALL_MAX_CHARS ?? 800_000),
     maxImages: Number(process.env.PXLITE_RECALL_SESSION_MAX_IMAGES ?? 60),
-    context: async () => (await contextOf({}, new Headers({ 'x-claude-code-session-id': sid }))) ?? { client: 'claude', sid, dir, projectId: null },
-    render: (text, model) => render(recallLines(text), pageSpacing(model)),
+    context: async () => (await contextOf({}, new Headers({ [header]: sid }))) ?? (client === 'claude' ? { client, sid, dir, projectId: null } : null),
+    render: (text) => render(recallLines(text), pageSpacing('claude')),
     ...o,
   });
   const ask = { model: 'claude', input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: `recall ${words}`.trim() }] }] };
@@ -59,7 +82,5 @@ export async function recallForClaudeCode(query, { sid, dir, viewDir = path.join
 }
 
 export async function recallCmd(args) {
-  const sid = process.env.CLAUDE_CODE_SESSION_ID;
-  if (!sid) throw new Error('pxlite recall runs inside Claude Code only (CLAUDE_CODE_SESSION_ID is not set)');
-  console.log(await recallForClaudeCode(args.join(' '), { sid, dir: process.cwd() }));
+  console.log(await recall(args.join(' '), { ...(await askingSession()), dir: process.cwd() }));
 }

@@ -1,60 +1,36 @@
-# Recall after compaction (OpenCode, sol/terra) — 2026-11-15
+# How well Claude reads recall pages, 2026-12-24
 
-## Goal
+`old` is the stock renderer: Spleen 5x8, 2 px between rows, where à á â (and è é ê, ò ó ô, ...) are the same picture.
+The others use `recall-pages.mjs`: redrawn Vietnamese letters, rows broken at spaces, every turn on a new row.
+`x1`/`y2` add 1 px between letters / 2 px between rows. `jb14` is JetBrains Mono 14 px on the stock renderer's layout rules.
+The `jb14` rows below were measured with this layout before that font was dropped from `recall-pages.mjs`.
+Cost is image tokens on 13 real recalled sessions (138k-318k chars); `old` averages 13.7k tokens a session.
 
-After OpenCode compacts a session, the model keeps only a ~5–10k-char summary.
-pxlite now also hands back the turns that compaction removed, as images, so the agent forgets less.
-User's choices: OpenCode only (not Codex); recall only the latest compaction, never older eras; drop tool output entirely; earlier auto-compaction is acceptable.
+Ordinary Vietnamese sentences, syllables read exactly (`--mode prose`, 2-5 pages per cell, low effort):
 
-## How it works (`recall.mjs`)
+| Setting | Cost | Opus 5.6 | Opus 5.5 | Sonnet 5.5 |
+|---|---|---|---|---|
+| old | 1.00 | 97 % | 49 % | 32 % |
+| new | 1.07 | **100 %** | 91 % | 81 % |
+| y2 | 1.29 | 100 % | 95 % | 83 % |
+| x1y2 | 1.54 | 100 % | **97 %** | **90 %** |
+| jb14 | 3.07 | 100 % | 100 % | 98 % |
 
-- Every sol/terra Responses request from OpenCode is keyed by `prompt_cache_key` (OpenCode's session id) and saved as a snapshot of turn texts under `~/.pxpipe/recall/<sha8>.json` (deleted after 14 days untouched).
-- A compaction is recognised by what disappears, so it covers OpenCode's client-side summary and OpenAI server-side `compaction` items alike: at least 4 earlier turns with ≥ 2,000 chars of conversation text are gone, and something new (the summary or compaction item) sits ahead of the turns that survived.
-  A revert only drops turns and adds nothing ahead, so it does not count; pruned tool outputs keep their `call_id`, so they do not count.
-- The vanished turns become the recall transcript: user asks, assistant text, one line per tool call (≤ 160 chars); tool outputs, `<shell>` results and injected `Instructions from:` file bodies are dropped.
-  Budget 200k chars (`PXLITE_RECALL_MAX_CHARS`), most recent kept; at most 24 images (`PXLITE_RECALL_MAX_IMAGES`).
-- Every following request in that session gets one user message right after the summary: an intro saying later turns win, the images, an outro.
-  The images are rendered once per compaction (cached) and stay byte-identical, so the prompt cache keeps hitting.
-- A later compaction replaces the recall with only the turns it removed; the earlier era and its summary are not shown again.
-- Subagents: each OpenCode subagent is its own stream, keyed by `prompt_cache_key` plus a hash of its instructions (`instructions` field and system/developer items), so a subagent that shared its parent's key still cannot read the parent's turns as vanished.
-  Subagents compact often (opencode.db: terra 21, sol-fast 17, sol 4 completed compactions in child sessions vs 12, 9, 18 in main sessions).
-  If instructions change mid-session, that stream's recall starts over (no wrong injection).
-- Off switch: `PXLITE_RECALL=0`. Codex requests (`originator` header containing "codex") are skipped.
+Random values nobody can guess (`--mode random`, 2-3 pages per cell): hex ids / Windows paths copied exactly:
 
-## Measurements (offline, no API calls)
-
-Real terra session from `opencode.db` (`ses_e302…`, era between its last two compactions: 928 items, 1.28 M chars of JSON), replayed with `recall-e2e.mjs` through recall and pxpipe's ChatGPT proxy with upstream stubbed:
-
-| Transcript rule | Recall chars | Images (764×1944) | Covers whole era |
+| Setting | Opus 5.6 | Opus 5.5 | Sonnet 5.5 |
 |---|---|---|---|
-| tool output cut to 1,500 chars | 199k (cap hit) | 21 | no |
-| tool output dropped, calls ≤ 160 chars, shell/instructions bodies dropped | 98k | 10 | yes |
+| old | 88 / 44 % | 33 / 6 % | 13 / 0 % |
+| new | 96 / 78 % | 67 / 17 % | 63 / 11 % |
+| y2 | 100 / 89 % | 71 / 39 % | 63 / 33 % |
+| x1 | 100 / 78 % | 63 / 25 % | 54 / 28 % |
+| x1y2 | 100 / 83 % | 94 / 83 % | 79 / 56 % |
+| jb14 | 100 / 100 % | 100 / 100 % | 100 / 94 % |
 
-Render time 0.36 s once per compaction; recall images survive pxpipe's own transform unchanged (`sample-page.png` is page 2).
-Era composition: user typed 1k chars, assistant text 18k, tool-call arguments 190k, shell results 107k.
+Choice (bold): Opus 5.6 `new`, every other Claude model `x1y2`. Going on to `jb14` doubles the cost again for 3-8 points of prose.
+Exact values do not depend on it: with the text file, all three models copied 4 of 4 values with one or two searches (one run each).
 
-Live check (one short terra request through `opencode-cli run --standalone`): OpenCode sends `prompt_cache_key`, a snapshot was written, the title request on another model was skipped.
+Limits: few pages per cell, one set of 16 sentences, Fable not measured (it gets `x1y2`), GPT not measured and not changed.
+Opus 5.5's safeguards refused some test pages ("looked like a request for Claude's internal reasoning"); one of them was refused with the old renderer too.
 
-## Claude Code (`recall-claude.mjs`)
-
-- Trigger: the first user message contains "This session is being continued from a previous conversation" and "read the full transcript at: <path>.jsonl" (path must be under `~/.claude/projects`).
-- Era: transcript entries between the previous and the latest `compact_boundary`; drops tool results, thinking, `isMeta` (skill bodies), sidechains, `<system-reminder>` blocks and earlier summaries.
-  Since 2026-11-16 (user choice) all tool calls are dropped except `Edit`/`Write`/`NotebookEdit`, kept as one `[Edit] path` line (each file once), and between two user messages only the last assistant text (the final answer) is kept, not the lead-in sentences. Every turn is an image; no text window (`PXLITE_RECALL_RECENT_TURNS` defaults to 0).
-- Images (Claude's Spleen dense profile, 1568 px wide) go into the summary message right after the summary text; at most 12 (`PXLITE_RECALL_CLAUDE_MAX_IMAGES`).
-  The intro is 216 chars because pxpipe shows opening-turn text blocks as a ~300-char preview once history collapses.
-- Cache key: hash of the summary text, so the transcript is read once per compaction.
-- Compaction requests themselves get no recall (and stay text, see `compact-eval/`).
-
-Offline, this session's transcript (`recall-claude-e2e.mjs`): the whole pre-compaction era (345 messages) became 4 images, ~5.9k image tokens, 0.33 s once, 1 ms cached.
-After the 2026-11-16 trimming, the same transcript (now 429 messages after the boundary) is 2 images, 1833 image tokens.
-Through pxpipe with 269 post-compaction messages: recall images stay in message 0 after the summary, 30 images on the wire (limit 100), intro kept whole.
-
-Live (one tiny session through pxlite, 2026-11-15): told the codeword PELICAN-47, `/compact` with "do not mention any codeword", then asked without tools.
-The model answered PELICAN-47, saying it read it from the recalled image after the summary, not from the summary; `compactText: 1`, `claudeRecall.injected: 1`.
-
-## Not yet verified
-
-- A real compaction through pxlite: forcing one costs a full context of quota, so it is left to normal use.
-  After the first one, `pxlite status` should show `recall.compactionsSeen ≥ 1` and `recall.injected` growing.
-- Whether recall actually improves answers about pre-compaction work (planned: ~15 questions with vs without recall).
-- That Codex always sends an `originator` header containing "codex" (known behaviour, not observed here).
+The scripts that measured this needed the proxy version; they are in commit 1786004 under `recall-eval/pages/`.

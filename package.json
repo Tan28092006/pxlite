@@ -1,25 +1,24 @@
-﻿{
+{
   "name": "pxlite",
-  "version": "1.0.0-recall-only.1",
-  "description": "Recall-only pxlite proxy for OpenCode HarnessFlow: zero compression, native context/tools/cache passthrough, explicit on-demand session recall with Vietnamese glyph atlases.",
+  "version": "2.0.0-recall-only.0",
+  "description": "Load an earlier Claude Code or OpenCode session into the current one as page images, for Claude models.",
   "type": "module",
   "license": "MIT",
-  "engines": { "node": ">=20.19" },
+  "engines": {
+    "node": ">=20.19"
+  },
   "bin": {
-    "pxlite": "pxlite.mjs",
-    "pxclaude": "pxclaude.mjs",
-    "pxpipe": "pxpipe.mjs"
+    "pxlite": "pxlite.mjs"
   },
-  "dependencies": {
-    "pxpipe-proxy": "0.16.0"
-  },
+  "files": [
+    "glyphs/",
+    "templates/",
+    "recall*.mjs",
+    "setup.mjs",
+    "tool-lines.mjs",
+    "NOTICE"
+  ],
   "scripts": {
-    "postinstall": "node scripts/postinstall.mjs",
-    "test:recall-only": "node --test test-recall-pages.mjs test-recall-only-unit.mjs test-recall-only.mjs test-recall-sessions.mjs test-recall-nested.mjs test-nested-recall.mjs test-opencode-session.mjs test-serve.mjs",
-    "test:gpt-event-log": "node --test test-gpt-event-log.mjs",
-    "test:gpt-static-authority": "node --test test-gpt-static-authority.mjs",
-    "test": "node --test test-recall-pages.mjs test-recall-only-unit.mjs test-recall-only.mjs test-gpt-static-authority.mjs test-gpt-event-log.mjs test.mjs test-recall-sessions.mjs test-opencode-session.mjs test-serve.mjs test-cost-report.mjs test-history-cache-marker.mjs test-dedupe-blocks.mjs test-cache-ttl.mjs test-collapse-tools.mjs test-gpt-history-drop.mjs test-nested-recall.mjs test-collapse-gate.mjs test-force-collapse.mjs test-gpt-force.mjs test-gpt-gate.mjs test-tool-round-cut.mjs test-native-image-policy.mjs test-gpt-image-collapse.mjs test-gpt-cache-contract.mjs test-event-diagnostics.mjs test-read-note.mjs test-gpt-cache-policy.mjs test-gpt-cache-gate.mjs test-gpt-prefix.mjs test-gpt-summary-history.mjs test-gpt-summary-wire.mjs test-gpt-summary-shapes.mjs test-gpt-upstream-diagnostics.mjs test-gpt-closed-prefix-stability.mjs test-prefix-trace.mjs test-recall-nested.mjs test-relocated-system.mjs test-history-transcript.mjs test-conversation-key.mjs test-last-cut-store.mjs test-history-cut.mjs test-history-junk.mjs test-history-user-paste.mjs"
+    "test": "node --test"
   }
 }
-
-
